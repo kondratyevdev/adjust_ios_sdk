@@ -38,7 +38,7 @@
 
 @interface ADJSavedPreLaunch : NSObject
 
-@property (nonatomic, strong) NSMutableArray * _Nullable preLaunchActionsArray;
+@property (nonatomic, strong) NSMutableArray * _Nonnull preLaunchActionsArray;
 @property (nonatomic, strong) NSMutableArray * _Nullable cachedAttributionReadCallbacksArray;
 @property (nonatomic, strong) NSMutableArray * _Nullable cachedAdidReadCallbacksArray;
 
@@ -120,6 +120,7 @@
 - (ADJActivityState * _Nullable)activityState;
 - (ADJConfig * _Nullable)adjustConfig;
 - (ADJGlobalParameters * _Nullable)globalParameters;
+- (BOOL)isOdmEnabled;
 
 - (void)teardown;
 + (void)deleteState;
@@ -181,4 +182,6 @@
 
 @end
 
-extern NSString * _Nullable const ADJAdServicesPackageKey;
+extern NSString * _Nullable const ADJClickSourceAdServices;
+extern NSString * _Nullable const ADJClickSourceGoogleOdm;
+

@@ -1,3 +1,31 @@
+### Version 5.4.4 (25th August 2025)
+#### Added
+- Added support for processing deferred deep links in session responses.
+
+---
+
+### Version 5.4.3 (11th August 2025)
+#### Fixed
+- Fixed first session delay pre-init actions array lazy initialization.
+
+---
+
+### Version 5.4.2 (30th July 2025)
+#### Fixed
+- Updated Swift Package Manager dependency constraint for `GoogleAdsOnDeviceConversion`, ensuring compatibility with Swift Package Manager resolution (https://github.com/adjust/ios_sdk/issues/765).
+
+---
+
+### Version 5.4.1 (20th June 2025)
+#### Added
+- Added support for Google On-Device-Measurement. For more details about this feature, refer to the [official documentation](https://dev.adjust.com/en/sdk/ios/plugins/google-odm).
+- Optimized the logic behind the `processAndResolveDeeplink:` method to immediately return links that have already been resolved.
+
+#### Changed
+- Updated the Adjust Signature library version to 3.47.0.
+
+---
+
 ### Version 5.4.0 (2nd May 2025)
 #### Added
 - Added support for configuring store information via the `ADJStoreInfo` object. You can now specify the store name and store app ID using `setStoreInfo` method on your `ADJConfig` instance. This enables the SDK to record the intended app store source during initialization.
@@ -20,7 +48,7 @@
 
 ### Version 5.1.1 (25th February 2025)
 #### Changed
-- Syncrhonized resuming and pausing in all the handlers (internal changes).
+- Synchronized resuming and pausing in all the handlers (internal changes).
 
 ---
 

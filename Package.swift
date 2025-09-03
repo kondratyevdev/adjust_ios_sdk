@@ -1,4 +1,4 @@
-// swift-tools-version:5.3
+// swift-tools-version:5.5
 
 import PackageDescription
 
@@ -10,7 +10,7 @@ let package = Package(
     dependencies: [
         .package(
             url: "https://github.com/adjust/adjust_signature_sdk.git",
-            .exact("3.35.2") 
+            .exact("3.47.0")
         )
     ],
     targets: [
@@ -27,7 +27,6 @@ let package = Package(
                 .headerSearchPath(""),
                 .headerSearchPath("Internal")
             ]
-        ),
+        )
     ]
 )
-
