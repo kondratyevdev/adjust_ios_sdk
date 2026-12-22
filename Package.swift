@@ -4,13 +4,17 @@ import PackageDescription
 
 let package = Package(
     name: "AdjustSdk",
+    platforms: [
+        .iOS(.v12),
+        .tvOS(.v12)
+    ],
     products: [
         .library(name: "AdjustSdk", targets: ["AdjustSdk"]),
     ],
     dependencies: [
         .package(
             url: "https://github.com/adjust/adjust_signature_sdk.git",
-            .exact("3.47.0")
+            .exact("5.8.0")
         )
     ],
     targets: [

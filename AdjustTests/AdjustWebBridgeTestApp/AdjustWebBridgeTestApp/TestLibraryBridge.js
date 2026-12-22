@@ -2,8 +2,8 @@
 //var urlOverwrite = 'http://127.0.0.1:8080';
 //var controlUrl = 'ws://127.0.0.1:1987';
 // device
-var urlOverwrite = 'http://192.168.1.121:8080';
-var controlUrl = 'ws://192.168.1.121:1987';
+var urlOverwrite = 'http://192.168.5.214:8080';
+var controlUrl = 'ws://192.168.5.214:1987';
 
 // local reference of the command executor
 // originally it was this.adjustCommandExecutor of TestLibraryBridge var
@@ -285,6 +285,30 @@ AdjustCommandExecutor.prototype.config = function(params) {
         }
     }
 
+    if ('allowIdfvReading' in params) {
+        var allowIdfvReadingS = getFirstValue(params, 'allowIdfvReading');
+        var allowIdfvReading = allowIdfvReadingS == 'true';
+        if (allowIdfvReading == false) {
+            adjustConfig.disableIdfvReading();
+        }
+    }
+
+    if ('fbIdReadingEnabled' in params) {
+        var fbIdReadingEnabledS = getFirstValue(params, 'fbIdReadingEnabled');
+        var fbIdReadingEnabled = fbIdReadingEnabledS == 'true';
+        if (fbIdReadingEnabled == false) {
+            adjustConfig.disableFbIdReading();
+        }
+    }
+
+    if ('deviceIdsReadingEnabled' in params) {
+        var deviceIdsReadingEnabledS = getFirstValue(params, 'deviceIdsReadingEnabled');
+        var deviceIdsReadingEnabled = deviceIdsReadingEnabledS == 'true';
+        if (deviceIdsReadingEnabled == false) {
+            adjustConfig.disableDeviceIdsReading();
+        }
+    }
+
     if ('allowSkAdNetworkHandling' in params) {
         var allowSkAdNetworkHandlingS = getFirstValue(params, 'allowSkAdNetworkHandling');
         var allowSkAdNetworkHandling = allowSkAdNetworkHandlingS == 'true';
@@ -363,12 +387,23 @@ AdjustCommandExecutor.prototype.config = function(params) {
                 addInfoToSend('cost_type', attribution.costType);
                 addInfoToSend('cost_amount', attribution.costAmount);
                 addInfoToSend('cost_currency', attribution.costCurrency);
-                const jsonResponseWithoutFbInstallReferrer = { ...attribution.jsonResponse };
-                if (jsonResponseWithoutFbInstallReferrer.cost_amount !== undefined) {
-                    jsonResponseWithoutFbInstallReferrer.cost_amount = parseFloat(jsonResponseWithoutFbInstallReferrer.cost_amount).toFixed(2);
+                addInfoToSend('json_response', JSON.stringify(attribution.jsonResponse));
+                sendInfoToServer(extraPath);
+            }
+        );
+    }
+
+    if ('thirdPartySharingSettingsChangedCallbackSendAll' in params) {
+        console.log('AdjustCommandExecutor.prototype.config thirdPartySharingSettingsChangedCallbackSendAll');
+        var extraPath = this.extraPath;
+        adjustConfig.setThirdPartySharingSettingsChangedCallback(
+            function(result) {
+                console.log('thirdPartySharingSettingsChangedCallback: ' + JSON.stringify(result));
+                if (result != null) {
+                    addInfoToSend('third_party_sharing_settings', result.thirdPartySharingSettingsJson);
+                } else {
+                    addInfoToSend('third_party_sharing_settings', null);
                 }
-                delete jsonResponseWithoutFbInstallReferrer.fb_install_referrer;
-                addInfoToSend('json_response', JSON.stringify(jsonResponseWithoutFbInstallReferrer));
                 sendInfoToServer(extraPath);
             }
         );
@@ -451,6 +486,19 @@ AdjustCommandExecutor.prototype.config = function(params) {
             function(deeplink) {
                 console.log('deferredDeeplinkCallback: ' + JSON.stringify(deeplink));
                 addInfoToSend('deeplink', deeplink);
+                sendInfoToServer(extraPath);
+            }
+        );
+    }
+
+    if ('remoteTriggerCallback' in params) {
+        console.log('AdjustCommandExecutor.prototype.config remoteTriggerCallback');
+        var extraPath = this.extraPath;
+        adjustConfig.setRemoteTriggerCallback(
+            function(remoteTrigger) {
+                console.log('remoteTriggerCallback: ' + JSON.stringify(remoteTrigger));
+                addInfoToSend('label', remoteTrigger.label);
+                addInfoToSend('payload', JSON.stringify(remoteTrigger.payload));
                 sendInfoToServer(extraPath);
             }
         );
@@ -670,6 +718,8 @@ AdjustCommandExecutor.prototype.measurementConsent = function(params) {
 
 AdjustCommandExecutor.prototype.attributionGetter = function(params) {
     var extraPath = this.extraPath;
+    var testCallbackId = getFirstValue(params, 'testCallbackId');
+
     Adjust.getAttribution(function(attribution) {
         addInfoToSend('tracker_token', attribution.trackerToken);
         addInfoToSend('tracker_name', attribution.trackerName);
@@ -681,15 +731,84 @@ AdjustCommandExecutor.prototype.attributionGetter = function(params) {
         addInfoToSend('cost_type', attribution.costType);
         addInfoToSend('cost_amount', attribution.costAmount);
         addInfoToSend('cost_currency', attribution.costCurrency);
-        const jsonResponseWithoutFbInstallReferrer = { ...attribution.jsonResponse };
-        if (jsonResponseWithoutFbInstallReferrer.cost_amount !== undefined) {
-            jsonResponseWithoutFbInstallReferrer.cost_amount = parseFloat(jsonResponseWithoutFbInstallReferrer.cost_amount).toFixed(2);
-        }
-        delete jsonResponseWithoutFbInstallReferrer.fb_install_referrer;
-        addInfoToSend('json_response', JSON.stringify(jsonResponseWithoutFbInstallReferrer));
+        addInfoToSend('json_response', JSON.stringify(attribution.jsonResponse));
+        addInfoToSend('test_callback_id', testCallbackId);
         sendInfoToServer(extraPath);
     });
 }
+
+AdjustCommandExecutor.prototype.attributionGetterWithTimeout = function(params) {
+    var extraPath = this.extraPath;
+    var timeoutS = getFirstValue(params, 'timeout');
+    var timeout = parseInt(timeoutS);
+    var testCallbackId = getFirstValue(params, 'testCallbackId');
+
+    Adjust.getAttributionWithTimeout(timeout, function(attribution) {
+        if (attribution != null) {
+            addInfoToSend('tracker_token', attribution.trackerToken);
+            addInfoToSend('tracker_name', attribution.trackerName);
+            addInfoToSend('network', attribution.network);
+            addInfoToSend('campaign', attribution.campaign);
+            addInfoToSend('adgroup', attribution.adgroup);
+            addInfoToSend('creative', attribution.creative);
+            addInfoToSend('click_label', attribution.click_label);
+            addInfoToSend('cost_type', attribution.costType);
+            addInfoToSend('cost_amount', attribution.costAmount);
+            addInfoToSend('cost_currency', attribution.costCurrency);
+            addInfoToSend('json_response', JSON.stringify(attribution.jsonResponse));
+        } else {
+            addInfoToSend('attribution', 'nil');
+        }
+        addInfoToSend('test_callback_id', testCallbackId);
+        sendInfoToServer(extraPath);
+    });
+}
+
+AdjustCommandExecutor.prototype.adidGetter = function(params) {
+    var extraPath = this.extraPath;
+    var testCallbackId = getFirstValue(params, 'testCallbackId');
+
+    Adjust.getAdid(function(adid) {
+        addInfoToSend('adid', adid);
+        addInfoToSend('test_callback_id', testCallbackId);
+        sendInfoToServer(extraPath);
+    });
+};
+
+AdjustCommandExecutor.prototype.adidGetterWithTimeout = function(params) {
+    var extraPath = this.extraPath;
+    var timeoutS = getFirstValue(params, 'timeout');
+    var timeout = parseInt(timeoutS);
+    var testCallbackId = getFirstValue(params, 'testCallbackId');
+
+    Adjust.getAdidWithTimeout(timeout, function(adid) {
+        if (adid != null) {
+            addInfoToSend('adid', adid);
+        } else {
+            addInfoToSend('adid', 'nil');
+        }
+        addInfoToSend('test_callback_id', testCallbackId);
+        sendInfoToServer(extraPath);
+    });
+};
+
+AdjustCommandExecutor.prototype.tpsSettingsGetter = function(params) {
+    var extraPath = this.extraPath;
+    var timeoutS = getFirstValue(params, 'timeout');
+    var timeout = parseInt(timeoutS);
+    var testCallbackId = getFirstValue(params, 'testCallbackId');
+
+    Adjust.getThirdPartySharingSettingsWithTimeout(timeout, function(result) {
+        if (result != null) {
+            addInfoToSend('third_party_sharing', result.thirdPartySharingSettingsJson);
+        } else {
+            addInfoToSend('third_party_sharing', 'nil');
+        }
+
+        addInfoToSend('test_callback_id', testCallbackId);
+        sendInfoToServer(extraPath);
+    });
+};
 
 AdjustCommandExecutor.prototype.endFirstSessionDelay = function(params) {
     Adjust.endFirstSessionDelay();
@@ -710,6 +829,63 @@ AdjustCommandExecutor.prototype.externalDeviceIdInDelay = function(params) {
         var externalDeviceId = getFirstValue(params, 'externalDeviceId');
         Adjust.setExternalDeviceIdInDelay(externalDeviceId);
     }
+};
+
+AdjustCommandExecutor.prototype.idfaGetter = function(params) {
+    var extraPath = this.extraPath;
+    var testCallbackId = getFirstValue(params, 'testCallbackId');
+
+    Adjust.getIdfa(function(idfa) {
+        addInfoToSend('idfa', idfa);
+        addInfoToSend('test_callback_id', testCallbackId);
+        sendInfoToServer(extraPath);
+    });
+};
+
+AdjustCommandExecutor.prototype.idfvGetter = function(params) {
+    var extraPath = this.extraPath;
+    var testCallbackId = getFirstValue(params, 'testCallbackId');
+
+    Adjust.getIdfv(function(idfv) {
+        addInfoToSend('idfv', idfv);
+        addInfoToSend('test_callback_id', testCallbackId);
+        sendInfoToServer(extraPath);
+    });
+};
+
+AdjustCommandExecutor.prototype.sdkVersionGetter = function(params) {
+    var extraPath = this.extraPath;
+    var testCallbackId = getFirstValue(params, 'testCallbackId');
+
+    Adjust.getSdkVersion(function(sdkVersion) {
+        addInfoToSend('sdk_version', sdkVersion);
+        addInfoToSend('test_callback_id', testCallbackId);
+        sendInfoToServer(extraPath);
+    });
+};
+
+AdjustCommandExecutor.prototype.setExternalUserId = function(params) {
+    var externalUserId = getFirstValue(params, 'externalUserId');
+    Adjust.setExternalUserId(externalUserId);
+};
+
+AdjustCommandExecutor.prototype.removeExternalUserId = function(params) {
+    Adjust.removeExternalUserId();
+};
+
+AdjustCommandExecutor.prototype.externalUserIdGetter = function(params) {
+    var extraPath = this.extraPath;
+    var testCallbackId = getFirstValue(params, 'testCallbackId');
+
+    Adjust.getExternalUserId(function(externalUserId) {
+        if (externalUserId != null) {
+            addInfoToSend('external_user_id', externalUserId);
+        } else {
+            addInfoToSend('external_user_id', 'nil');
+        }
+        addInfoToSend('test_callback_id', testCallbackId);
+        sendInfoToServer(extraPath);
+    });
 };
 
 // Util
@@ -734,4 +910,3 @@ function getFirstValue(params, key) {
 }
 
 module.exports = TestLibraryBridge;
-

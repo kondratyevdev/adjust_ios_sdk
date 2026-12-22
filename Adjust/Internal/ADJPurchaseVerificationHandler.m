@@ -51,7 +51,8 @@ static const char * const kInternalQueueName = "com.adjust.PurchaseVerificationQ
     [[ADJRequestHandler alloc] initWithResponseCallback:self
                                             urlStrategy:urlStrategy
                                          requestTimeout:[ADJAdjustFactory verifyRequestTimeout]
-                                    adjustConfiguration:activityHandler.adjustConfig];
+                                    adjustConfiguration:activityHandler.adjustConfigCopy
+                                        activityHandler:activityHandler];
 
     [ADJUtil launchInQueue:self.internalQueue
                 selfInject:self
@@ -66,7 +67,6 @@ static const char * const kInternalQueueName = "com.adjust.PurchaseVerificationQ
                 selfInject:self
                      block:^(ADJPurchaseVerificationHandler *selfI) {
         selfI.paused = YES;
-        selfI.isSendingPurchaseVerificationPackage = NO;
         selfI.lastPackageRetryInMilli = nil;
     }];
 }
@@ -134,9 +134,10 @@ activityHandler:(id<ADJActivityHandler>)activityHandler
 
 - (void)sendPurchaseVerificationPackageI:(ADJPurchaseVerificationHandler *)selfI
              purchaseVerificationPackage:(ADJActivityPackage *)purchaseVerificationPackage {
-    [selfI.packageQueue addObject:purchaseVerificationPackage];
+    ADJActivityPackage *queuedPackage = [purchaseVerificationPackage deepCopy];
+    [selfI.packageQueue addObject:queuedPackage];
     [selfI.logger debug:@"Added purchase_verification %d", selfI.packageQueue.count];
-    [selfI.logger verbose:@"%@", purchaseVerificationPackage.extendedString];
+    [selfI.logger verbose:@"%@", queuedPackage.extendedString];
     [selfI sendNextPurchaseVerificationPackage];
 }
 
@@ -170,7 +171,7 @@ activityHandler:(id<ADJActivityHandler>)activityHandler
     }
 
     // get the package but keep it in the queue until processing is complete
-    ADJActivityPackage *purchaseVerificationPackage = [self.packageQueue objectAtIndex:0];
+    ADJActivityPackage *purchaseVerificationPackage = [selfI.packageQueue objectAtIndex:0];
 
     if (![purchaseVerificationPackage isKindOfClass:[ADJActivityPackage class]]) {
         [selfI.logger error:@"Failed to read purchase_verification package"];
@@ -191,26 +192,42 @@ activityHandler:(id<ADJActivityHandler>)activityHandler
 - (void)updatePackagesTrackingI:(ADJPurchaseVerificationHandler *)selfI
                       attStatus:(int)attStatus {
     [selfI.logger debug:@"Updating purchase_verification queue with idfa and att_status: %d", attStatus];
+    ADJActivityState *activityStateSnapshot = [selfI.activityHandler activityStateCopy];
+    ADJPackageParams *packageParamsShared = [selfI.activityHandler packageParamsForIdfaCache];
+    ADJConfig *configSnapshot = [selfI.activityHandler adjustConfigCopy];
     for (ADJActivityPackage *activityPackage in selfI.packageQueue) {
-        [ADJPackageBuilder parameters:activityPackage.parameters
+        NSMutableDictionary *mutableParameters = activityPackage.parameters != nil
+            ? [activityPackage.parameters mutableCopy]
+            : [NSMutableDictionary dictionary];
+        [ADJPackageBuilder parameters:mutableParameters
                                setInt:attStatus
                                forKey:@"att_status"];
 
-        [ADJPackageBuilder addConsentDataToParameters:activityPackage.parameters
+        [ADJPackageBuilder addConsentDataToParameters:mutableParameters
                                       forActivityKind:activityPackage.activityKind
                                         withAttStatus:attStatus
-                                        configuration:selfI.activityHandler.adjustConfig
-                                        packageParams:selfI.activityHandler.packageParams
-                                        activityState:selfI.activityHandler.activityState];
+                                        configuration:configSnapshot
+                                        packageParams:packageParamsShared
+                                        activityState:activityStateSnapshot];
+        activityPackage.parameters = mutableParameters;
     }
 }
 
 - (void)responseCallback:(ADJResponseData *)responseData {
+    [ADJUtil launchInQueue:self.internalQueue
+                selfInject:self
+                     block:^(ADJPurchaseVerificationHandler *selfI) {
+        [selfI responseCallbackI:selfI responseData:responseData];
+    }];
+}
+
+- (void)responseCallbackI:(ADJPurchaseVerificationHandler *)selfI
+             responseData:(ADJResponseData *)responseData {
     // reset flag to indicate we're done processing this package
-    self.isSendingPurchaseVerificationPackage = NO;
-    
+    selfI.isSendingPurchaseVerificationPackage = NO;
+
     if (!responseData.jsonResponse) {
-        [self.logger error:
+        [selfI.logger error:
             @"Could not get purchase_verification JSON response with message: %@", responseData.message];
         ADJPurchaseVerificationResult *verificationResult = [[ADJPurchaseVerificationResult alloc] init];
         verificationResult.verificationStatus = @"not_verified";
@@ -221,35 +238,35 @@ activityHandler:(id<ADJActivityHandler>)activityHandler
         // check if any package response contains information that user has opted out.
         // if yes, disable SDK and flush any potentially stored packages that happened afterwards.
         if (responseData.trackingState == ADJTrackingStateOptedOut) {
-            [self.activityHandler setTrackingStateOptedOut];
+            [selfI.activityHandler setTrackingStateOptedOut];
             return;
         }
 
         // check if backend requested retry_in delay
         if (responseData.retryInMilli != nil) {
-            self.lastPackageRetryInMilli = responseData.retryInMilli;
-            [self.logger error:@"Retrying purchase_verification package with retry in %d ms",
+            selfI.lastPackageRetryInMilli = responseData.retryInMilli;
+            [selfI.logger error:@"Retrying purchase_verification package with retry in %d ms",
              [responseData.retryInMilli intValue]];
-            
+
             // package stays in queue - schedule retry
-            [self sendNextPurchaseVerificationPackage];
+            [selfI sendNextPurchaseVerificationPackage];
             return;
         }
 
         // reset retry counter after successful response
-        self.lastPackageRetryInMilli = nil;
+        selfI.lastPackageRetryInMilli = nil;
     }
 
     // processing is complete - remove the package from queue
-    if (self.packageQueue.count > 0) {
-        [self.packageQueue removeObjectAtIndex:0];
+    if (selfI.packageQueue.count > 0) {
+        [selfI.packageQueue removeObjectAtIndex:0];
     }
 
     // finish package tracking without retrying / backoff
-    [self.activityHandler finishedTracking:responseData];
-    
+    [selfI.activityHandler finishedTracking:responseData];
+
     // process next package in queue if any
-    [self sendNextPurchaseVerificationPackage];
+    [selfI sendNextPurchaseVerificationPackage];
 }
 
 - (NSNumber *)waitTimeTimeInterval {

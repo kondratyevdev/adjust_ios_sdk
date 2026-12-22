@@ -59,6 +59,7 @@
     _isLinkMeEnabled = NO;
     _isIdfaReadingEnabled = YES;
     _isIdfvReadingEnabled = YES;
+    _isFbIdReadingEnabled = YES;
     _isSkanAttributionEnabled = YES;
     _eventDeduplicationIdsMaxSize = -1;
     _isDeviceIdsReadingOnceEnabled = NO;
@@ -85,6 +86,16 @@
 
 - (void)disableIdfvReading {
     _isIdfvReadingEnabled = NO;
+}
+
+- (void)disableFbIdReading {
+    _isFbIdReadingEnabled = NO;
+}
+
+- (void)disableDeviceIdsReading {
+    _isIdfaReadingEnabled = NO;
+    _isIdfvReadingEnabled = NO;
+    _isFbIdReadingEnabled = NO;
 }
 
 - (void)disableSkanAttribution {
@@ -161,6 +172,10 @@
         [self.logger debug:@"Delegate implements adjustAttributionChanged:"];
         hasResponseDelegate = YES;
     }
+    if ([delegate respondsToSelector:@selector(adjustThirdPartySharingSettingsChanged:)]) {
+        [self.logger debug:@"Delegate implements adjustThirdPartySharingSettingsChanged:"];
+        hasResponseDelegate = YES;
+    }
     if ([delegate respondsToSelector:@selector(adjustEventTrackingSucceeded:)]) {
         [self.logger debug:@"Delegate implements adjustEventTrackingSucceeded:"];
         hasResponseDelegate = YES;
@@ -184,6 +199,10 @@
     }
     if ([delegate respondsToSelector:@selector(adjustSkanUpdatedWithConversionData:)]) {
         [self.logger debug:@"Delegate implements adjustSkanUpdatedWithConversionData:"];
+        hasResponseDelegate = YES;
+    }
+    if ([delegate respondsToSelector:@selector(adjustRemoteTriggerReceived:)]) {
+        [self.logger debug:@"Delegate implements adjustRemoteTriggerReceived:"];
         hasResponseDelegate = YES;
     }
 
@@ -249,6 +268,7 @@
         copy->_isLinkMeEnabled = self.isLinkMeEnabled;
         copy->_isIdfaReadingEnabled = self.isIdfaReadingEnabled;
         copy->_isIdfvReadingEnabled = self.isIdfvReadingEnabled;
+        copy->_isFbIdReadingEnabled = self.isFbIdReadingEnabled;
         copy->_isDeviceIdsReadingOnceEnabled = self.isDeviceIdsReadingOnceEnabled;
         copy->_storeInfo = [self.storeInfo copyWithZone:zone];
         copy.eventDeduplicationIdsMaxSize = self.eventDeduplicationIdsMaxSize;

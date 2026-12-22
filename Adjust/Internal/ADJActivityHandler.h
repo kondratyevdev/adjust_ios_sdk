@@ -22,6 +22,7 @@
 @property (nonatomic, assign) BOOL firstLaunch;
 @property (nonatomic, assign) BOOL sessionResponseProcessed;
 @property (nonatomic, assign) BOOL waitingForAttStatus;
+@property (nonatomic, copy) NSString * _Nullable externalUserId;
 
 - (BOOL)isEnabled;
 - (BOOL)isDisabled;
@@ -36,11 +37,31 @@
 
 @end
 
+@interface ADJTimeoutCallback : NSObject
+
+@property (nonatomic, strong) ADJAttributionGetterBlock _Nullable attributionCallback;
+@property (nonatomic, strong) ADJAdidGetterBlock _Nullable adidCallback;
+@property (nonatomic, strong) ADJThirdPartySharingGetterBlock _Nullable thirdPartySharingCallback;
+@property (nonatomic, assign) NSInteger timeoutMs;
+@property (nonatomic, strong) dispatch_block_t _Nullable timeoutBlock;
+
+- (instancetype _Nonnull)initWithAttributionCallback:(ADJAttributionGetterBlock _Nonnull)attributionCallback
+                                           timeoutMs:(NSInteger)timeoutMs;
+- (instancetype _Nonnull)initWithAdidCallback:(ADJAdidGetterBlock _Nonnull)adidCallback
+                                    timeoutMs:(NSInteger)timeoutMs;
+- (instancetype _Nonnull)initWithThirdPartySharingCallback:(ADJThirdPartySharingGetterBlock _Nonnull)thirdPartySharingCallback
+                                                 timeoutMs:(NSInteger)timeoutMs;
+
+@end
+
 @interface ADJSavedPreLaunch : NSObject
 
 @property (nonatomic, strong) NSMutableArray * _Nonnull preLaunchActionsArray;
-@property (nonatomic, strong) NSMutableArray * _Nullable cachedAttributionReadCallbacksArray;
-@property (nonatomic, strong) NSMutableArray * _Nullable cachedAdidReadCallbacksArray;
+@property (nonatomic, strong) NSMutableArray * _Nonnull cachedAttributionReadCallbacksArray;
+@property (nonatomic, strong) NSMutableArray * _Nonnull cachedAdidReadCallbacksArray;
+@property (nonatomic, strong) NSMutableArray * _Nonnull cachedAttributionTimeoutCallbacksArray;
+@property (nonatomic, strong) NSMutableArray * _Nonnull cachedAdidTimeoutCallbacksArray;
+@property (nonatomic, strong) NSMutableArray * _Nonnull cachedThirdPartySharingTimeoutCallbacksArray;
 
 @property (nonatomic, copy) NSNumber *_Nullable enabled;
 @property (nonatomic, assign) BOOL offline;
@@ -51,10 +72,12 @@
 @end
 
 @class ADJTrackingStatusManager;
+@class ADJAdServicesManager;
 
 @protocol ADJActivityHandler <NSObject>
 
 @property (nonatomic, strong) ADJTrackingStatusManager * _Nullable trackingStatusManager;
+@property (nonatomic, strong) ADJAdServicesManager * _Nullable adServicesManager;
 
 - (id _Nullable)initWithConfig:(ADJConfig *_Nullable)adjustConfig
                 savedPreLaunch:(ADJSavedPreLaunch * _Nullable)savedPreLaunch
@@ -70,6 +93,7 @@
 - (void)launchSessionResponseTasks:(ADJSessionResponseData * _Nullable)sessionResponseData;
 - (void)launchSdkClickResponseTasks:(ADJSdkClickResponseData * _Nullable)sdkClickResponseData;
 - (void)launchAttributionResponseTasks:(ADJAttributionResponseData * _Nullable)attributionResponseData;
+- (void)launchThirdPartySharingResponseTasks:(ADJThirdPartySharingResponseData * _Nullable)thirdPartySharingResponseData;
 - (void)setEnabled:(BOOL)enabled;
 - (void)isEnabledWithCompletionHandler:(nonnull ADJIsEnabledGetterBlock)completion;
 - (BOOL)isGdprForgotten;
@@ -87,8 +111,7 @@
 
 - (BOOL)updateAttributionI:(id<ADJActivityHandler> _Nullable)selfI
                attribution:(ADJAttribution * _Nullable)attribution;
-- (void)setAdServicesAttributionToken:(NSString * _Nullable)token
-                                error:(NSError * _Nullable)error;
+- (void)forceRecheckAdServicesAttribution;
 
 - (void)setOfflineMode:(BOOL)offline;
 
@@ -99,6 +122,9 @@
 - (void)removeGlobalCallbackParameters;
 - (void)removeGlobalPartnerParameters;
 
+- (void)setExternalUserId:(NSString *_Nonnull)externalUserId;
+- (void)removeExternalUserId;
+
 - (void)trackThirdPartySharing:(nonnull ADJThirdPartySharing *)thirdPartySharing;
 - (void)trackMeasurementConsent:(BOOL)enabled;
 - (void)trackAppStoreSubscription:(ADJAppStoreSubscription * _Nullable)subscription;
@@ -107,7 +133,10 @@
 - (void)verifyAppStorePurchase:(nonnull ADJAppStorePurchase *)purchase
          withCompletionHandler:(nonnull ADJVerificationResultBlock)completion;
 - (void)attributionWithCompletionHandler:(nonnull ADJAttributionGetterBlock)completion;
+- (void)attributionWithTimeoutCallback:(nonnull ADJTimeoutCallback *)timeoutCallback;
 - (void)adidWithCompletionHandler:(nonnull ADJAdidGetterBlock)completion;
+- (void)adidWithTimeoutCallback:(nonnull ADJTimeoutCallback *)timeoutCallback;
+- (void)thirdPartySharingWithTimeoutCallback:(nonnull ADJTimeoutCallback *)timeoutCallback;
 - (void)setCoppaComplianceInDelay:(BOOL)isCoppaComplianceEnabled;
 - (void)setExternalDeviceIdInDelay:(nullable NSString *)externalDeviceId;
 - (void)verifyAndTrackAppStorePurchase:(nonnull ADJEvent *)event
@@ -116,12 +145,13 @@
 
 - (void)endFirstSessionDelay;
 
-- (ADJPackageParams * _Nullable)packageParams;
-- (ADJActivityState * _Nullable)activityState;
-- (ADJConfig * _Nullable)adjustConfig;
-- (ADJGlobalParameters * _Nullable)globalParameters;
+- (ADJPackageParams * _Nullable)packageParamsCopy;
+- (ADJPackageParams * _Nullable)packageParamsForIdfaCache;
+- (ADJActivityState * _Nullable)activityStateCopy;
+- (ADJConfig * _Nullable)adjustConfigCopy;
+- (ADJGlobalParameters * _Nullable)globalParametersCopy;
 - (BOOL)isOdmEnabled;
-
+- (BOOL)isRemoteTriggerCallbackImplemented;
 - (void)teardown;
 + (void)deleteState;
 @end
@@ -165,6 +195,7 @@
 
 
 - (BOOL)wasSet;
+- (BOOL)isDelayActive;
 
 @end
 
@@ -182,6 +213,13 @@
 
 @end
 
+@interface ADJAdServicesManager : NSObject
+
+- (instancetype _Nullable)initWithActivityHandler:(ADJActivityHandler * _Nullable)activityHandler;
+- (void)checkForAdServicesAttribution;
+- (void)forceRecheckAdServicesAttribution;
+
+@end
+
 extern NSString * _Nullable const ADJClickSourceAdServices;
 extern NSString * _Nullable const ADJClickSourceGoogleOdm;
-

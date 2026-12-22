@@ -31,7 +31,7 @@ static NSRegularExpression *shortUniversalLinkRegex = nil;
 static NSRegularExpression *goLinkUniversalLinkRegex = nil;
 static NSRegularExpression *excludedDeeplinkRegex = nil;
 
-static NSString * const kClientSdk                  = @"ios5.4.4";
+static NSString * const kClientSdk                  = @"ios5.9.0";
 static NSString * const kDeeplinkParam              = @"deep_link=";
 static NSString * const kSchemeDelimiter            = @"://";
 static NSString * const kDefaultScheme              = @"AdjustUniversalScheme";
@@ -272,6 +272,7 @@ static NSString * const kDateFormat                 = @"yyyy-MM-dd'T'HH:mm:ss.SS
         if (error != nil) {
             return nil;
         }
+        unarchiver.decodingFailurePolicy = NSDecodingFailurePolicySetErrorAndReturn;
         [unarchiver setRequiresSecureCoding:YES];
         resObject = [unarchiver decodeObjectOfClasses:allowedClasses
                                                forKey:NSKeyedArchiveRootObjectKey];
@@ -288,6 +289,7 @@ static NSString * const kDateFormat                 = @"yyyy-MM-dd'T'HH:mm:ss.SS
 
     } @catch (NSException *ex) {
         [[ADJAdjustFactory logger] error:@"Failed to read %@ file from \"%@\" folder. Exception: (%@)", fileName, filePath, ex];
+        return nil;
     }
 }
 
@@ -741,6 +743,10 @@ static NSString * const kDateFormat                 = @"yyyy-MM-dd'T'HH:mm:ss.SS
         [ADJAdjustFactory.logger error:@"%@ parameter %@ is missing", parameterName, attributeType];
         return NO;
     }
+    if (![attribute isKindOfClass:[NSString class]]) {
+        [ADJAdjustFactory.logger error:@"%@ parameter %@ is not a string", parameterName, attributeType];
+        return NO;
+    }
     if ([attribute isEqualToString:@""]) {
         [ADJAdjustFactory.logger error:@"%@ parameter %@ is empty", parameterName, attributeType];
         return NO;
@@ -926,6 +932,24 @@ static NSString * const kDateFormat                 = @"yyyy-MM-dd'T'HH:mm:ss.SS
     }
 
     return [hexString copy];
+}
+
++ (NSString *)obfuscateExternalUserId:(NSString *)externalUserId appToken:(NSString *)appToken {
+    NSMutableData *packedId = [[externalUserId dataUsingEncoding:NSUTF8StringEncoding] mutableCopy];
+    NSData *tokenData = [appToken dataUsingEncoding:NSUTF8StringEncoding];
+    NSUInteger idLength = packedId.length;
+    NSUInteger tokenLength = tokenData.length;
+    if (idLength == 0 || tokenLength == 0) {
+        return nil;
+    }
+
+    uint8_t *idBytes = packedId.mutableBytes;
+    const uint8_t *tokenBytes = tokenData.bytes;
+    for (NSUInteger index = 0; index < idLength; index++) {
+        idBytes[index] ^= tokenBytes[index % tokenLength];
+    }
+
+    return [ADJAdditions adjEncodeBase64:packedId];
 }
 
 + (BOOL)contains:(NSDictionary *)dictionary
@@ -1165,6 +1189,9 @@ static NSString * const kDateFormat                 = @"yyyy-MM-dd'T'HH:mm:ss.SS
 + (void)requestAppTrackingAuthorizationWithCompletionHandler:(void (^)(NSUInteger status))completion {
     Class appTrackingClass = [self appTrackingManager];
     if (appTrackingClass == nil) {
+        if (completion) {
+            completion(NSUIntegerMax);
+        }
         return;
     }
 }
@@ -1321,18 +1348,6 @@ static NSString * const kDateFormat                 = @"yyyy-MM-dd'T'HH:mm:ss.SS
     }
 }
 
-+ (NSMutableDictionary *)deepCopyOfDictionary:(NSMutableDictionary *)dictionary {
-    if (dictionary == nil) {
-        return nil;
-    }
-
-    NSMutableDictionary *deepCopy =
-    (NSMutableDictionary *)CFBridgingRelease(CFPropertyListCreateDeepCopy(kCFAllocatorDefault,
-                                                                          (CFDictionaryRef)dictionary,
-                                                                          kCFPropertyListMutableContainersAndLeaves));
-    return deepCopy;
-}
-
 + (BOOL)isAppTrackingTransparencySupported {
     return NO;
 }
@@ -1342,23 +1357,73 @@ static NSString * const kDateFormat                 = @"yyyy-MM-dd'T'HH:mm:ss.SS
     return NO;
 }
 
++ (NSDictionary *)dictionaryDeepCopy:(NSDictionary *)dictionary {
+    if (dictionary == nil) {
+        return nil;
+    }
+
+    NSMutableDictionary *copy = [NSMutableDictionary dictionaryWithCapacity:dictionary.count];
+    for (id key in dictionary) {
+        id value = dictionary[key];
+        if (value == nil || value == [NSNull null]) {
+            continue;
+        }
+        NSString *keyString = [key isKindOfClass:[NSString class]] ? key : [key description];
+        id valueCopy = nil;
+        CFPropertyListRef propertyListCopy = CFPropertyListCreateDeepCopy(
+            kCFAllocatorDefault,
+            (__bridge CFPropertyListRef)value,
+            kCFPropertyListImmutable);
+        if (propertyListCopy != NULL) {
+            valueCopy = CFBridgingRelease(propertyListCopy);
+        } else if ([value conformsToProtocol:@protocol(NSCopying)]) {
+            valueCopy = [value copy];
+        } else {
+            valueCopy = [value description];
+        }
+        if (keyString == nil || valueCopy == nil) {
+            continue;
+        }
+        copy[keyString] = valueCopy;
+    }
+
+    return [copy copy];
+}
+
 + (void)isEnabledFromActivityStateFile:(void (^)(BOOL))completion {
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-        [ADJUtil launchSynchronisedWithObject:[ADJActivityState class]
-                                        block:^{
-            [NSKeyedUnarchiver setClass:[ADJActivityState class] forClassName:@"AIActivityState"];
-            NSSet<Class> *allowedClasses = [NSSet setWithObjects:[ADJActivityState class], nil];
-            ADJActivityState *activityState = [ADJUtil readObject:@"AdjustIoActivityState"
-                                                       objectName:@"Activity state"
-                                                          classes:allowedClasses
-                                                       syncObject:[ADJActivityState class]];
-            if (activityState == nil) {
-                completion(YES);
-            } else {
-                completion(activityState.enabled);
-            }
-        }];
+        [NSKeyedUnarchiver setClass:[ADJActivityState class] forClassName:@"AIActivityState"];
+        NSSet<Class> *allowedClasses = [NSSet setWithObjects:[ADJActivityState class], nil];
+        ADJActivityState *activityState = [ADJUtil readObject:@"AdjustIoActivityState"
+                                                   objectName:@"Activity state"
+                                                      classes:allowedClasses
+                                                   syncObject:[ADJActivityState class]];
+        if (activityState == nil) {
+            completion(YES);
+        } else {
+            completion(activityState.enabled);
+        }
     });
 }
+
++ (NSString *)adidFromActivityStateFile{
+    [NSKeyedUnarchiver setClass:[ADJActivityState class] forClassName:@"AIActivityState"];
+    NSSet<Class> *allowedClasses = [NSSet setWithObjects:[ADJActivityState class], nil];
+    ADJActivityState *activityState = [ADJUtil readObject:@"AdjustIoActivityState"
+                                               objectName:@"Activity state"
+                                                  classes:allowedClasses
+                                               syncObject:[ADJActivityState class]];
+    return activityState.adid;
+}
+
++ (ADJAttribution *)attributionFromAttributionFile {
+    NSSet<Class> *allowedClasses = [NSSet setWithObjects:[ADJAttribution class], nil];
+    ADJAttribution *attribution = [ADJUtil readObject:@"AdjustIoAttribution"
+                                           objectName:@"Attribution"
+                                              classes:allowedClasses
+                                           syncObject:[ADJAttribution class]];
+    return attribution;
+}
+
 
 @end

@@ -9,12 +9,14 @@
 #import <AdjustSdk/AdjustSdk.h>
 #import "ATAAdjustDelegate.h"
 #import "ATAAdjustDelegateAttribution.h"
+#import "ATAAdjustDelegateThirdPartySharing.h"
 #import "ATAAdjustDelegateEventFailure.h"
 #import "ATAAdjustDelegateEventSuccess.h"
 #import "ATAAdjustDelegateSessionSuccess.h"
 #import "ATAAdjustDelegateSessionFailure.h"
 #import "ATAAdjustDelegateDeferredDeeplink.h"
 #import "ATAAdjustDelegateSkan.h"
+#import "ATAAdjustDelegateRemoteTrigger.h"
 #import "ATAAdjustCommandExecutor.h"
 #import "ViewController.h"
 
@@ -103,12 +105,32 @@
         [self processDeeplink:parameters];
     } else if ([methodName isEqualToString:@"attributionGetter"]) {
         [self attributionGetter:parameters];
+    } else if ([methodName isEqualToString:@"attributionGetterWithTimeout"]) {
+        [self attributionGetterWithTimeout:parameters];
+    } else if ([methodName isEqualToString:@"adidGetter"]) {
+        [self adidGetter:parameters];
+    } else if ([methodName isEqualToString:@"adidGetterWithTimeout"]) {
+        [self adidGetterWithTimeout:parameters];
+    }  else if ([methodName isEqualToString:@"tpsSettingsGetter"]) {
+        [self tpsSettingsGetterWithTimeout:parameters];
     } else if ([methodName isEqualToString:@"endFirstSessionDelay"]) {
         [self endFirstSessionDelay:parameters];
     } else if ([methodName isEqualToString:@"coppaComplianceInDelay"]) {
         [self coppaComplianceInDelay:parameters];
     } else if ([methodName isEqualToString:@"externalDeviceIdInDelay"]) {
         [self externalDeviceIdInDelay:parameters];
+    } else if ([methodName isEqualToString:@"idfaGetter"]) {
+        [self idfaGetter:parameters];
+    } else if ([methodName isEqualToString:@"idfvGetter"]) {
+        [self idfvGetter:parameters];
+    } else if ([methodName isEqualToString:@"sdkVersionGetter"]) {
+        [self sdkVersionGetter:parameters];
+    } else if ([methodName isEqualToString:@"setExternalUserId"]) {
+        [self setExternalUserId:parameters];
+    } else if ([methodName isEqualToString:@"removeExternalUserId"]) {
+        [self removeExternalUserId:parameters];
+    } else if ([methodName isEqualToString:@"externalUserIdGetter"]) {
+        [self externalUserIdGetter:parameters];
     }
 }
 
@@ -289,6 +311,27 @@
         }
     }
 
+    if ([parameters objectForKey:@"allowIdfvReading"]) {
+        NSString *allowIdfvReadingS = [parameters objectForKey:@"allowIdfvReading"][0];
+        if ([allowIdfvReadingS boolValue] == NO) {
+            [adjustConfig disableIdfvReading];
+        }
+    }
+
+    if ([parameters objectForKey:@"fbIdReadingEnabled"]) {
+        NSString *fbIdReadingEnabledS = [parameters objectForKey:@"fbIdReadingEnabled"][0];
+        if ([fbIdReadingEnabledS boolValue] == NO) {
+            [adjustConfig disableFbIdReading];
+        }
+    }
+
+    if ([parameters objectForKey:@"deviceIdsReadingEnabled"]) {
+        NSString *deviceIdsReadingEnabledS = [parameters objectForKey:@"deviceIdsReadingEnabled"][0];
+        if ([deviceIdsReadingEnabledS boolValue] == NO) {
+            [adjustConfig disableDeviceIdsReading];
+        }
+    }
+
     if ([parameters objectForKey:@"allowAdServicesInfoReading"]) {
         NSString *allowAdServicesInfoReadingS = [parameters objectForKey:@"allowAdServicesInfoReading"][0];
         if ([allowAdServicesInfoReadingS boolValue] == NO) {
@@ -349,6 +392,13 @@
             [[ATAAdjustDelegateAttribution alloc] initWithTestLibrary:self.testLibrary
                                                           andExtraPath:self.extraPath];
     }
+
+    if ([parameters objectForKey:@"thirdPartySharingSettingsChangedCallbackSendAll"]) {
+        NSLog(@"thirdPartySharingSettingsChangedCallbackSendAll detected");
+        self.adjustDelegate =
+        [[ATAAdjustDelegateThirdPartySharing alloc] initWithTestLibrary:self.testLibrary
+                                                                 andExtraPath:self.extraPath];
+    }
     
     if ([parameters objectForKey:@"sessionCallbackSendSuccess"]) {
         NSLog(@"sessionCallbackSendSuccess detected");
@@ -393,6 +443,13 @@
         self.adjustDelegate =
             [[ATAAdjustDelegateSkan alloc] initWithTestLibrary:self.testLibrary
                                                   andExtraPath:self.extraPath];
+    }
+
+    if ([parameters objectForKey:@"remoteTriggerCallback"]) {
+        NSLog(@"remoteTriggerCallback detected");
+        self.adjustDelegate =
+            [[ATAAdjustDelegateRemoteTrigger alloc] initWithTestLibrary:self.testLibrary
+                                                           andExtraPath:self.extraPath];
     }
 
     if ([parameters objectForKey:@"attConsentWaitingSeconds"]) {
@@ -798,9 +855,12 @@
 }
 
 - (void)getLastDeeplink:(NSDictionary *)parameters {
+    NSString *testCallbackId = [parameters objectForKey:@"testCallbackId"][0];
+
     [Adjust lastDeeplinkWithCompletionHandler:^(NSURL * _Nullable lastDeeplink) {
         NSString *lastDeeplinkString = lastDeeplink == nil ? @"" : [lastDeeplink absoluteString];
         [self.testLibrary addInfoToSend:@"last_deeplink" value:lastDeeplinkString];
+        [self.testLibrary addInfoToSend:@"test_callback_id" value:testCallbackId];
         [self.testLibrary sendInfoToServer:self.extraPath];
     }];
 }
@@ -860,6 +920,8 @@
 }
 
 - (void)attributionGetter:(NSDictionary *)parameters {
+    NSString *testCallbackId = [parameters objectForKey:@"testCallbackId"][0];
+
     [Adjust attributionWithCompletionHandler:^(ADJAttribution * _Nullable attribution) {
         [self.testLibrary addInfoToSend:@"tracker_token" value:attribution.trackerToken];
         [self.testLibrary addInfoToSend:@"tracker_name" value:attribution.trackerName];
@@ -871,19 +933,93 @@
         [self.testLibrary addInfoToSend:@"cost_type" value:attribution.costType];
         [self.testLibrary addInfoToSend:@"cost_amount" value:[attribution.costAmount stringValue]];
         [self.testLibrary addInfoToSend:@"cost_currency" value:attribution.costCurrency];
-        NSMutableDictionary *jsonResponseCopy = [attribution.jsonResponse mutableCopy];
-        [jsonResponseCopy removeObjectForKey:@"fb_install_referrer"];
-        [jsonResponseCopy setObject:[NSString stringWithFormat:@"%.2f", [jsonResponseCopy[@"cost_amount"] doubleValue]]
-                             forKey:@"cost_amount"];
-        NSData *jsonData = [NSJSONSerialization dataWithJSONObject:jsonResponseCopy
+        NSData *jsonData = [NSJSONSerialization dataWithJSONObject:attribution.jsonResponse
                                                            options:0
                                                              error:nil];
         NSString *jsonString = [[NSString alloc] initWithData:jsonData encoding:NSUTF8StringEncoding];
         [self.testLibrary addInfoToSend:@"json_response" value:jsonString];
+        [self.testLibrary addInfoToSend:@"test_callback_id" value:testCallbackId];
         [self.testLibrary sendInfoToServer:self.extraPath];
     }];
 }
 
+- (void)attributionGetterWithTimeout:(NSDictionary *)parameters {
+    NSString *timeoutS = [parameters objectForKey:@"timeout"][0];
+    int timeout = [timeoutS intValue];
+    NSString *testCallbackId = [parameters objectForKey:@"testCallbackId"][0];
+
+    [Adjust attributionWithTimeout:timeout completionHandler:^(ADJAttribution * _Nullable attribution) {
+        if (attribution != nil) {
+            [self.testLibrary addInfoToSend:@"tracker_token" value:attribution.trackerToken];
+            [self.testLibrary addInfoToSend:@"tracker_name" value:attribution.trackerName];
+            [self.testLibrary addInfoToSend:@"network" value:attribution.network];
+            [self.testLibrary addInfoToSend:@"campaign" value:attribution.campaign];
+            [self.testLibrary addInfoToSend:@"adgroup" value:attribution.adgroup];
+            [self.testLibrary addInfoToSend:@"creative" value:attribution.creative];
+            [self.testLibrary addInfoToSend:@"click_label" value:attribution.clickLabel];
+            [self.testLibrary addInfoToSend:@"cost_type" value:attribution.costType];
+            [self.testLibrary addInfoToSend:@"cost_amount" value:[attribution.costAmount stringValue]];
+            [self.testLibrary addInfoToSend:@"cost_currency" value:attribution.costCurrency];
+            NSData *jsonData = [NSJSONSerialization dataWithJSONObject:attribution.jsonResponse
+                                                               options:0
+                                                                 error:nil];
+            NSString *jsonString = [[NSString alloc] initWithData:jsonData encoding:NSUTF8StringEncoding];
+            [self.testLibrary addInfoToSend:@"json_response" value:jsonString];
+        } else {
+            [self.testLibrary addInfoToSend:@"attribution" value:@"nil"];
+        }
+        [self.testLibrary addInfoToSend:@"test_callback_id" value:testCallbackId];
+        [self.testLibrary sendInfoToServer:self.extraPath];
+    }];
+}
+
+- (void)adidGetter:(NSDictionary *)parameters {
+    NSString *testCallbackId = [parameters objectForKey:@"testCallbackId"][0];
+
+    [Adjust adidWithCompletionHandler:^(NSString * _Nullable adid) {
+        [self.testLibrary addInfoToSend:@"adid" value:adid];
+        [self.testLibrary addInfoToSend:@"test_callback_id" value:testCallbackId];
+        [self.testLibrary sendInfoToServer:self.extraPath];
+    }];
+}
+
+- (void)adidGetterWithTimeout:(NSDictionary *)parameters {
+    NSString *timeoutS = [parameters objectForKey:@"timeout"][0];
+    int timeout = [timeoutS intValue];
+    NSString *testCallbackId = [parameters objectForKey:@"testCallbackId"][0];
+
+    [Adjust adidWithTimeout:timeout completionHandler:^(NSString * _Nullable adid) {
+        if (adid != nil) {
+            [self.testLibrary addInfoToSend:@"adid" value:adid];
+        } else {
+            [self.testLibrary addInfoToSend:@"adid" value:@"nil"];
+        }
+        [self.testLibrary addInfoToSend:@"test_callback_id" value:testCallbackId];
+        [self.testLibrary sendInfoToServer:self.extraPath];
+    }];
+}
+
+- (void)tpsSettingsGetterWithTimeout:(NSDictionary *)parameters {
+    NSString *timeoutS = [parameters objectForKey:@"timeout"][0];
+    int timeout = [timeoutS intValue];
+    NSString *testCallbackId = [parameters objectForKey:@"testCallbackId"][0];
+
+    [Adjust thirdPartySharingSettingsWithTimeout:timeout
+                               completionHandler:^(ADJThirdPartySharingResult * _Nullable thirdPartySharingResult) {
+        if (thirdPartySharingResult != nil) {
+            if (thirdPartySharingResult.thirdPartySharingSettingsJson != nil) {
+                [self.testLibrary addInfoToSend:@"third_party_sharing"
+                                          value:thirdPartySharingResult.thirdPartySharingSettingsJson];
+            } else {
+                [self.testLibrary addInfoToSend:@"third_party_sharing" value:@"nil"];
+            }
+        } else {
+            [self.testLibrary addInfoToSend:@"third_party_sharing" value:@"nil"];
+        }
+        [self.testLibrary addInfoToSend:@"test_callback_id" value:testCallbackId];
+        [self.testLibrary sendInfoToServer:self.extraPath];
+    }];
+}
 
 - (void)endFirstSessionDelay:(NSDictionary *)parameters {
     [Adjust endFirstSessionDelay];
@@ -902,6 +1038,59 @@
 - (void)externalDeviceIdInDelay:(NSDictionary *)parameters {
     NSString *externalDeviceId = [parameters objectForKey:@"externalDeviceId"][0];
     [Adjust setExternalDeviceIdInDelay:externalDeviceId];
+}
+
+- (void)idfaGetter:(NSDictionary *)parameters {
+    NSString *testCallbackId = [parameters objectForKey:@"testCallbackId"][0];
+
+    [Adjust idfaWithCompletionHandler:^(NSString * _Nullable idfa) {
+        [self.testLibrary addInfoToSend:@"idfa" value:idfa];
+        [self.testLibrary addInfoToSend:@"test_callback_id" value:testCallbackId];
+        [self.testLibrary sendInfoToServer:self.extraPath];
+    }];
+}
+
+- (void)idfvGetter:(NSDictionary *)parameters {
+    NSString *testCallbackId = [parameters objectForKey:@"testCallbackId"][0];
+
+    [Adjust idfvWithCompletionHandler:^(NSString * _Nullable idfv) {
+        [self.testLibrary addInfoToSend:@"idfv" value:idfv];
+        [self.testLibrary addInfoToSend:@"test_callback_id" value:testCallbackId];
+        [self.testLibrary sendInfoToServer:self.extraPath];
+    }];
+}
+
+- (void)sdkVersionGetter:(NSDictionary *)parameters {
+    NSString *testCallbackId = [parameters objectForKey:@"testCallbackId"][0];
+
+    [Adjust sdkVersionWithCompletionHandler:^(NSString * _Nullable sdkVersion) {
+        [self.testLibrary addInfoToSend:@"sdk_version" value:sdkVersion];
+        [self.testLibrary addInfoToSend:@"test_callback_id" value:testCallbackId];
+        [self.testLibrary sendInfoToServer:self.extraPath];
+    }];
+}
+
+- (void)setExternalUserId:(NSDictionary *)parameters {
+    NSString *externalUserId = [parameters objectForKey:@"externalUserId"][0];
+    [Adjust setExternalUserId:externalUserId];
+}
+
+- (void)removeExternalUserId:(NSDictionary *)parameters {
+    [Adjust removeExternalUserId];
+}
+
+- (void)externalUserIdGetter:(NSDictionary *)parameters {
+    NSString *testCallbackId = [parameters objectForKey:@"testCallbackId"][0];
+
+    [Adjust externalUserIdWithCompletionHandler:^(NSString * _Nullable externalUserId) {
+        if (externalUserId != nil) {
+            [self.testLibrary addInfoToSend:@"external_user_id" value:externalUserId];
+        } else {
+            [self.testLibrary addInfoToSend:@"external_user_id" value:@"nil"];
+        }
+        [self.testLibrary addInfoToSend:@"test_callback_id" value:testCallbackId];
+        [self.testLibrary sendInfoToServer:self.extraPath];
+    }];
 }
 
 @end

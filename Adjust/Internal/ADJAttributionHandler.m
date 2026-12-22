@@ -38,11 +38,12 @@ static NSString   * const kAttributionTimerName   = @"Attribution timer";
     if (self == nil) return nil;
 
     self.internalQueue = dispatch_queue_create(kInternalQueueName, DISPATCH_QUEUE_SERIAL);
-    self.requestHandler = [[ADJRequestHandler alloc]
-                                initWithResponseCallback:self
-                                urlStrategy:urlStrategy
-                                requestTimeout:[ADJAdjustFactory requestTimeout]
-                           adjustConfiguration:activityHandler.adjustConfig];
+    self.requestHandler =
+    [[ADJRequestHandler alloc] initWithResponseCallback:self
+                                            urlStrategy:urlStrategy
+                                         requestTimeout:[ADJAdjustFactory requestTimeout]
+                                    adjustConfiguration:activityHandler.adjustConfigCopy
+                                        activityHandler:activityHandler];
     self.activityHandler = activityHandler;
     self.logger = ADJAdjustFactory.logger;
     self.paused = !startsSending;
@@ -255,16 +256,21 @@ static NSString   * const kAttributionTimerName   = @"Attribution timer";
 - (ADJActivityPackage *)buildAndGetAttributionPackageI:(ADJAttributionHandler*)selfI
 {
     double now = [NSDate.date timeIntervalSince1970];
+    ADJActivityState *activityStateSnapshot = [selfI.activityHandler activityStateCopy];
+    ADJGlobalParameters *globalParametersSnapshot = [selfI.activityHandler globalParametersCopy];
+    ADJPackageParams *packageParamsSnapshot = [selfI.activityHandler packageParamsCopy];
+    ADJConfig *configSnapshot = [selfI.activityHandler adjustConfigCopy];
 
     ADJPackageBuilder *attributionBuilder = [[ADJPackageBuilder alloc]
-                                             initWithPackageParams:selfI.activityHandler.packageParams
-                                             activityState:selfI.activityHandler.activityState
-                                             config:selfI.activityHandler.adjustConfig
-                                             globalParameters:selfI.activityHandler.globalParameters
-                                             trackingStatusManager:selfI.activityHandler.trackingStatusManager
-                                             firstSessionDelayManager:nil
-                                             createdAt:now
-                                             odmEnabled:selfI.activityHandler.isOdmEnabled];
+                                             initWithPackageParams:packageParamsSnapshot
+                                                      activityState:activityStateSnapshot
+                                                             config:configSnapshot
+                                                   globalParameters:globalParametersSnapshot
+                                              trackingStatusManager:selfI.activityHandler.trackingStatusManager
+                                           firstSessionDelayManager:nil
+                                                          createdAt:now
+                                                         odmEnabled:selfI.activityHandler.isOdmEnabled
+                                   remoteTriggerCallbackImplemented:[selfI.activityHandler isRemoteTriggerCallbackImplemented]];
     ADJActivityPackage *attributionPackage = [attributionBuilder buildAttributionPackage:selfI.lastInitiatedBy];
 
     selfI.lastInitiatedBy = nil;

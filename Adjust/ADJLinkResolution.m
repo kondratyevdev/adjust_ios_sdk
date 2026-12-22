@@ -2,33 +2,35 @@
 //  ADJLinkResolution.m
 //  Adjust
 //
-//  Created by Pedro S. on 26.04.21.
-//  Copyright © 2021 adjust GmbH. All rights reserved.
+//  Created by Pedro Silva (@nonelse) on 26th April 2021.
+//  Copyright © 2021-Present Adjust GmbH. All rights reserved.
 //
 
 #import "ADJLinkResolution.h"
-
+#import "ADJUtil.h"
 static NSUInteger kMaxRecursions = 10;
 
-@interface ADJLinkResolutionDelegate : NSObject<NSURLSessionTaskDelegate>
-
-+ (nonnull ADJLinkResolutionDelegate *)sharedInstance;
-
+// forward declaration for private methods
+@interface ADJLinkResolution (Private)
++ (BOOL)isTerminalUrlWithHost:(nullable NSString *)urlHost;
 + (nullable NSURL *)convertUrlToHttps:(nullable NSURL *)url;
++ (nullable NSString *)locationHeaderFromResponse:(nonnull NSHTTPURLResponse *)response;
++ (nonnull NSURLSession *)linkResolutionSession;
++ (void)requestAndResolveUrl:(nonnull NSURL *)url
+                   recursion:(NSUInteger)recursionNumber
+                    callback:(nonnull void (^)(NSURL *_Nullable resolvedLink))callback;
+@end
 
+// delegate to handle redirects
+@interface ADJLinkResolutionDelegate : NSObject<NSURLSessionTaskDelegate>
++ (nonnull ADJLinkResolutionDelegate *)sharedInstance;
 @end
 
 @implementation ADJLinkResolutionDelegate
 
-- (nonnull instancetype)init {
-    self = [super init];
-
-    return self;
-}
-
 + (nonnull ADJLinkResolutionDelegate *)sharedInstance {
     static ADJLinkResolutionDelegate *sharedInstance = nil;
-    static dispatch_once_t onceToken; // onceToken = 0
+    static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         sharedInstance = [[self alloc] init];
     });
@@ -38,41 +40,9 @@ static NSUInteger kMaxRecursions = 10;
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
                      willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                                      newRequest:(NSURLRequest *)request
-                              completionHandler:(void (^)(NSURLRequest * _Nullable))completionHandler
-{
-    NSURL *_Nullable convertedUrl = [ADJLinkResolutionDelegate convertUrlToHttps:request.URL];
-
-    if (request.URL != nil && convertedUrl != nil && ! [request.URL isEqual:convertedUrl]) {
-        completionHandler([ADJLinkResolutionDelegate replaceUrlWithRequest:request
-                                                              urlToReplace:convertedUrl]);
-    } else {
-        completionHandler(request);
-    }
-}
-
-+ (nullable NSURL *)convertUrlToHttps:(nullable NSURL *)url {
-    if (url == nil) {
-        return nil;
-    }
-
-    if (! [url.absoluteString hasPrefix:@"http:"]) {
-        return url;
-    }
-
-    NSString *_Nonnull urlStringWithoutPrefix = [url.absoluteString substringFromIndex:5];
-
-    return [NSURL URLWithString:
-                [NSString stringWithFormat:@"https:%@", urlStringWithoutPrefix]];
-}
-
-+ (NSURLRequest *)replaceUrlWithRequest:(NSURLRequest *)request
-                           urlToReplace:(nonnull NSURL *)urlToReplace
-{
-    NSMutableURLRequest *mutableRequest = [request mutableCopy];
-
-    [mutableRequest setURL:urlToReplace];
-
-    return [mutableRequest copy];
+                              completionHandler:(void (^)(NSURLRequest * _Nullable))completionHandler {
+    // prevent automatic redirects so we can resolve manually
+    completionHandler(nil);
 }
 
 @end
@@ -81,121 +51,177 @@ static NSUInteger kMaxRecursions = 10;
 
 + (void)resolveLinkWithUrl:(nonnull NSURL *)url
      resolveUrlSuffixArray:(nullable NSArray<NSString *> *)resolveUrlSuffixArray
-                  callback:(nonnull void (^)(NSURL *_Nullable resolvedLink))callback
-{
-    if (callback == nil) {
+                  callback:(nonnull void (^)(NSURL *_Nullable resolvedLink))callback {
+    // ignore if callback is not provided
+    if (!callback) {
         return;
     }
 
-    if (url == nil) {
-        callback(nil);
+    // early returns for invalid URLs
+    if (!url || !url.host || url.host.length == 0) {
+        [ADJUtil launchInMainThread:^{
+            callback(url);
+        }];
         return;
     }
 
-    if (! [ADJLinkResolution urlMatchesSuffixWithHost:url.host
-                                          suffixArray:resolveUrlSuffixArray])
-    {
-        callback(url);
+    // only resolve when suffix array is provided and matches
+    if (!resolveUrlSuffixArray || ![self urlMatchesSuffixWithHost:url.host
+                                                      suffixArray:resolveUrlSuffixArray]) {
+        [ADJUtil launchInMainThread:^{
+            callback(url);
+        }];
         return;
     }
 
-    ADJLinkResolutionDelegate *_Nonnull linkResolutionDelegate =
-        [ADJLinkResolutionDelegate sharedInstance];
+    // convert HTTP to HTTPS for initial URL
+    NSURL *httpsUrl = [self convertUrlToHttps:url];
 
-    NSURLSession *_Nonnull session =
-        [NSURLSession
-            sessionWithConfiguration:NSURLSessionConfiguration.defaultSessionConfiguration
-            delegate:linkResolutionDelegate
-            delegateQueue:nil];
-
-    NSURL *_Nullable httpsUrl = [ADJLinkResolutionDelegate convertUrlToHttps:url];
-
-    NSURLSessionDataTask *task =
-        [session
-            dataTaskWithURL:httpsUrl
-            completionHandler:
-                ^(NSData * _Nullable data,
-                  NSURLResponse * _Nullable response,
-                  NSError * _Nullable error)
-            {
-                // bootstrap the recursion of resolving the link
-                [ADJLinkResolution
-                    resolveLinkWithResponseUrl:response != nil ? response.URL : nil
-                    previousUrl:httpsUrl
-                    recursionNumber:0
-                    session:session
-                    callback:callback];
-            }];
-    [task resume];
+    [self requestAndResolveUrl:httpsUrl
+                     recursion:0
+                       callback:callback];
 }
 
-+ (void)resolveLinkWithResponseUrl:(nullable NSURL *)responseUrl
-                       previousUrl:(nullable NSURL *)previousUrl
-                   recursionNumber:(NSUInteger)recursionNumber
-                           session:(nonnull NSURLSession *)session
-                          callback:(nonnull void (^)(NSURL *_Nullable resolvedLink))callback
-{
-    // return (possible nil) previous url when the current one does not exist
-    if (responseUrl == nil) {
-        callback(previousUrl);
-        return;
++ (nullable NSURL *)convertUrlToHttps:(nullable NSURL *)url {
+    if (!url || ![url.absoluteString hasPrefix:@"http:"]) {
+        return url;
     }
+    return [NSURL URLWithString:[url.absoluteString stringByReplacingOccurrencesOfString:@"http:"
+                                                                              withString:@"https:"
+                                                                                 options:0
+                                                                                   range:NSMakeRange(0, 5)]];
+}
 
-    // return found url with expected host
-    if ([ADJLinkResolution isTerminalUrlWithHost:responseUrl.host]) {
-        callback(responseUrl);
-        return;
++ (nullable NSString *)locationHeaderFromResponse:(nonnull NSHTTPURLResponse *)response {
+    NSDictionary *headers = response.allHeaderFields;
+    for (id key in headers) {
+        if ([key isKindOfClass:[NSString class]] &&
+            [(NSString *)key caseInsensitiveCompare:@"Location"] == NSOrderedSame) {
+            id value = headers[key];
+            return [value isKindOfClass:[NSString class]] ? value : nil;
+        }
     }
+    return nil;
+}
 
-    // return previous (non-nil) url when it reached the max number of recursive tries
-    if (recursionNumber >= kMaxRecursions) {
-        callback(responseUrl);
-        return;
-    }
++ (nonnull NSURLSession *)linkResolutionSession {
+    static NSURLSession *sharedSession = nil;
+    static dispatch_once_t sessionOnceToken;
+    dispatch_once(&sessionOnceToken, ^{
+        NSURLSessionConfiguration *config = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+        config.timeoutIntervalForRequest = 3.0;
+        config.timeoutIntervalForResource = 8.0;
+        config.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
+        config.URLCache = nil;
 
-    // when found a non expected url host, use it to recursively resolve the link
-    NSURLSessionDataTask *task =
-        [session
-            dataTaskWithURL:responseUrl
-            completionHandler:
-                ^(NSData * _Nullable data,
-                  NSURLResponse * _Nullable response,
-                  NSError * _Nullable error)
-         {
-            [ADJLinkResolution resolveLinkWithResponseUrl:response != nil ? response.URL : nil
-                                              previousUrl:responseUrl
-                                          recursionNumber:(recursionNumber + 1)
-                                                  session:session
-                                                 callback:callback];
+        sharedSession = [NSURLSession sessionWithConfiguration:config
+                                                      delegate:[ADJLinkResolutionDelegate sharedInstance]
+                                                 delegateQueue:nil];
+    });
+    return sharedSession;
+}
+
++ (void)requestAndResolveUrl:(nonnull NSURL *)url
+                   recursion:(NSUInteger)recursionNumber
+                    callback:(nonnull void (^)(NSURL *_Nullable resolvedLink))callback {
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
+    request.HTTPMethod = @"GET";
+
+    NSURLSession *session = [self linkResolutionSession];
+    __block NSURLSessionDataTask *task =
+    [session dataTaskWithRequest:request
+               completionHandler:^(NSData * _Nullable data,
+                                   NSURLResponse * _Nullable response,
+                                   NSError * _Nullable error) {
+        NSURL *finalUrl = response.URL ?: (error ? task.currentRequest.URL : url) ?: url;
+        if (error != nil) {
+            [ADJUtil launchInMainThread:^{
+                callback(finalUrl);
+            }];
+            return;
+        }
+
+        NSHTTPURLResponse *httpResponse = [response isKindOfClass:[NSHTTPURLResponse class]]
+            ? (NSHTTPURLResponse *)response
+            : nil;
+        if (httpResponse == nil) {
+            [ADJUtil launchInMainThread:^{
+                callback(finalUrl);
+            }];
+            return;
+        }
+
+        NSString *location = [self locationHeaderFromResponse:httpResponse];
+        if (location.length > 0) {
+            NSURL *redirectUrl = [NSURL URLWithString:location relativeToURL:finalUrl];
+            redirectUrl = [self convertUrlToHttps:redirectUrl.absoluteURL];
+
+            if (redirectUrl == nil) {
+                [ADJUtil launchInMainThread:^{
+                    callback(finalUrl);
+                }];
+                return;
+            }
+
+            if ([self isTerminalUrlWithHost:redirectUrl.host]) {
+                [ADJUtil launchInMainThread:^{
+                    callback(redirectUrl);
+                }];
+                return;
+            }
+
+            if (recursionNumber + 1 > kMaxRecursions) {
+                [ADJUtil launchInMainThread:^{
+                    callback(redirectUrl);
+                }];
+                return;
+            }
+
+            // stop recursion when redirect doesn't change the URL
+            if ([redirectUrl isEqual:finalUrl]) {
+                [ADJUtil launchInMainThread:^{
+                    callback(finalUrl);
+                }];
+                return;
+            }
+
+            [self requestAndResolveUrl:redirectUrl
+                             recursion:recursionNumber + 1
+                              callback:callback];
+            return;
+        }
+
+        [ADJUtil launchInMainThread:^{
+            callback(finalUrl);
         }];
+    }];
     [task resume];
 }
 
 + (BOOL)isTerminalUrlWithHost:(nullable NSString *)urlHost {
-    if (urlHost == nil) {
+    if (!urlHost) {
         return NO;
     }
 
-    NSArray<NSString *> *_Nonnull terminalUrlHostSuffixArray =
-        @[@"adjust.com", @"adj.st", @"go.link"];
+    NSArray<NSString *> *terminalSuffixes =
+    @[@"adjust.com", @"adj.st", @"go.link", @"adjust.cn", @"adjust.net.in", @"adjust.world", @"adjust.io"];
+    for (NSString *suffix in terminalSuffixes) {
+        if ([urlHost hasSuffix:suffix]) {
+            return YES;
+        }
+    }
 
-    return [ADJLinkResolution urlMatchesSuffixWithHost:urlHost
-                                           suffixArray:terminalUrlHostSuffixArray];
+    return NO;
 }
 
 + (BOOL)urlMatchesSuffixWithHost:(nullable NSString *)urlHost
-                     suffixArray:(nullable NSArray<NSString *> *)suffixArray
-{
-    if (urlHost == nil) {
+                     suffixArray:(nullable NSArray<NSString *> *)suffixArray {
+    if (!urlHost || !suffixArray) {
         return NO;
     }
 
-    if (suffixArray == nil) {
-        return NO;
-    }
-
-    for (NSString *_Nonnull expectedHostSuffix in suffixArray) {
-        if ([urlHost hasSuffix:expectedHostSuffix]) {
+    for (NSString *suffix in suffixArray) {
+        if ([urlHost hasSuffix:suffix]) {
             return YES;
         }
     }

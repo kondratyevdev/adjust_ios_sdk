@@ -14,6 +14,7 @@
 #import "ADJResponseData.h"
 #import "ADJActivityPackage.h"
 #import "ADJBackoffStrategy.h"
+#import "ADJAttribution.h"
 
 typedef void (^selfInjectedBlock)(id);
 typedef void (^synchronisedBlock)(void);
@@ -72,6 +73,8 @@ typedef void (^isInactiveInjected)(BOOL);
                 queueSize:(NSUInteger)queueSize;
 
 + (NSString *)pushTokenDataAsString:(NSData *)pushTokenData;
+
++ (NSString *)obfuscateExternalUserId:(NSString *)externalUserId appToken:(NSString *)appToken;
 
 + (BOOL)isNull:(id)value;
 
@@ -138,13 +141,18 @@ typedef void (^isInactiveInjected)(BOOL);
 
 + (BOOL)setPersistedRandomToken:(NSString *)randomToken;
 
-+ (NSMutableDictionary *)deepCopyOfDictionary:(NSDictionary *)dictionary;
 
 + (BOOL)isAppTrackingTransparencySupported;
 
 + (BOOL)shouldUseConsentParamsForActivityKind:(ADJActivityKind)activityKind
                                  andAttStatus:(int)attStatus;
 
++ (NSDictionary *)dictionaryDeepCopy:(NSDictionary *)dictionary;
+
 + (void)isEnabledFromActivityStateFile:(void (^)(BOOL))completion;
+
++ (NSString *)adidFromActivityStateFile;
+
++ (ADJAttribution *)attributionFromAttributionFile;
 
 @end

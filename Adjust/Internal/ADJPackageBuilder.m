@@ -40,6 +40,8 @@ NSString * const ADJOdmInfoParameter = @"odm_info";
 @property (nonatomic, weak) ADJFirstSessionDelayManager *firstSessionDelayManager;
 
 @property (nonatomic, assign) BOOL odmEnabled;
+
+@property (nonatomic, assign) BOOL remoteTriggerCallbackImplemented;
 @end
 
 @implementation ADJPackageBuilder
@@ -47,13 +49,14 @@ NSString * const ADJOdmInfoParameter = @"odm_info";
 #pragma mark - Object lifecycle methods
 
 - (id)initWithPackageParams:(ADJPackageParams * _Nullable)packageParams
-              activityState:(ADJActivityState * _Nullable)activityState
-                     config:(ADJConfig * _Nullable)adjustConfig
-           globalParameters:(ADJGlobalParameters * _Nullable)globalParameters
-      trackingStatusManager:(ADJTrackingStatusManager * _Nullable)trackingStatusManager
-   firstSessionDelayManager:(ADJFirstSessionDelayManager * _Nullable)firstSessionDelayManager
-                  createdAt:(double)createdAt
-                 odmEnabled:(BOOL)odmEnabled {
+                        activityState:(ADJActivityState * _Nullable)activityState
+                               config:(ADJConfig * _Nullable)adjustConfig
+                     globalParameters:(ADJGlobalParameters * _Nullable)globalParameters
+                trackingStatusManager:(ADJTrackingStatusManager * _Nullable)trackingStatusManager
+             firstSessionDelayManager:(ADJFirstSessionDelayManager * _Nullable)firstSessionDelayManager
+                            createdAt:(double)createdAt
+                           odmEnabled:(BOOL)odmEnabled
+     remoteTriggerCallbackImplemented:(BOOL)remoteTriggerCallbackImplemented {
     self = [super init];
     if (self == nil) {
         return nil;
@@ -67,6 +70,7 @@ NSString * const ADJOdmInfoParameter = @"odm_info";
     self.firstSessionDelayManager = firstSessionDelayManager;
     self.trackingStatusManager = trackingStatusManager;
     self.odmEnabled = odmEnabled;
+    self.remoteTriggerCallbackImplemented = remoteTriggerCallbackImplemented;
 
     return self;
 }
@@ -80,21 +84,21 @@ NSString * const ADJOdmInfoParameter = @"odm_info";
     sessionPackage.activityKind = ADJActivityKindSession;
     sessionPackage.suffix = @"";
     sessionPackage.parameters = parameters;
-    sessionPackage.parameters = [ADJUtil deepCopyOfDictionary:sessionPackage.parameters];
 
     return sessionPackage;
 }
 
-- (ADJActivityPackage *)buildEventPackage:(ADJEvent *)event {
-    NSMutableDictionary *parameters = [self getEventParameters:event];
+- (ADJActivityPackage *)buildEventPackage:(ADJEvent *)event
+                        withEventSequence:(NSUInteger)eventSequence {
+    NSMutableDictionary *parameters = [self getEventParameters:event
+                                             withEventSequence:eventSequence];
     ADJActivityPackage *eventPackage = [self defaultActivityPackage];
     eventPackage.path = @"/event";
     eventPackage.activityKind = ADJActivityKindEvent;
     eventPackage.suffix = [self eventSuffix:event];
     eventPackage.parameters = parameters;
-    eventPackage.callbackParameters = [ADJUtil deepCopyOfDictionary:event.callbackParameters];
-    eventPackage.partnerParameters = [ADJUtil deepCopyOfDictionary:event.partnerParameters];
-    eventPackage.parameters = [ADJUtil deepCopyOfDictionary:eventPackage.parameters];
+    eventPackage.callbackParameters = event.callbackParameters;
+    eventPackage.partnerParameters = event.partnerParameters;
 
     return eventPackage;
 }
@@ -106,7 +110,6 @@ NSString * const ADJOdmInfoParameter = @"odm_info";
     infoPackage.activityKind = ADJActivityKindInfo;
     infoPackage.suffix = @"";
     infoPackage.parameters = parameters;
-    infoPackage.parameters = [ADJUtil deepCopyOfDictionary:infoPackage.parameters];
 
     return infoPackage;
 }
@@ -118,9 +121,8 @@ NSString * const ADJOdmInfoParameter = @"odm_info";
     adRevenuePackage.activityKind = ADJActivityKindAdRevenue;
     adRevenuePackage.suffix = @"";
     adRevenuePackage.parameters = parameters;
-    adRevenuePackage.callbackParameters = [ADJUtil deepCopyOfDictionary:adRevenue.callbackParameters];
-    adRevenuePackage.partnerParameters = [ADJUtil deepCopyOfDictionary:adRevenue.partnerParameters];
-    adRevenuePackage.parameters = [ADJUtil deepCopyOfDictionary:adRevenuePackage.parameters];
+    adRevenuePackage.callbackParameters = adRevenue.callbackParameters;
+    adRevenuePackage.partnerParameters = adRevenue.partnerParameters;
 
     return adRevenuePackage;
 }
@@ -136,7 +138,6 @@ NSString * const ADJOdmInfoParameter = @"odm_info";
     clickPackage.activityKind = ADJActivityKindClick;
     clickPackage.suffix = @"";
     clickPackage.parameters = parameters;
-    clickPackage.parameters = [ADJUtil deepCopyOfDictionary:clickPackage.parameters];
 
     return clickPackage;
 }
@@ -148,7 +149,6 @@ NSString * const ADJOdmInfoParameter = @"odm_info";
     attributionPackage.activityKind = ADJActivityKindAttribution;
     attributionPackage.suffix = @"";
     attributionPackage.parameters = parameters;
-    attributionPackage.parameters = [ADJUtil deepCopyOfDictionary:attributionPackage.parameters];
 
     return attributionPackage;
 }
@@ -160,7 +160,6 @@ NSString * const ADJOdmInfoParameter = @"odm_info";
     gdprPackage.activityKind = ADJActivityKindGdpr;
     gdprPackage.suffix = @"";
     gdprPackage.parameters = parameters;
-    gdprPackage.parameters = [ADJUtil deepCopyOfDictionary:gdprPackage.parameters];
 
     return gdprPackage;
 }
@@ -172,7 +171,6 @@ NSString * const ADJOdmInfoParameter = @"odm_info";
     tpsPackage.activityKind = ADJActivityKindThirdPartySharing;
     tpsPackage.suffix = @"";
     tpsPackage.parameters = parameters;
-    tpsPackage.parameters = [ADJUtil deepCopyOfDictionary:tpsPackage.parameters];
 
     return tpsPackage;
 }
@@ -184,7 +182,6 @@ NSString * const ADJOdmInfoParameter = @"odm_info";
     mcPackage.activityKind = ADJActivityKindMeasurementConsent;
     mcPackage.suffix = @"";
     mcPackage.parameters = parameters;
-    mcPackage.parameters = [ADJUtil deepCopyOfDictionary:mcPackage.parameters];
 
     return mcPackage;
 }
@@ -196,9 +193,8 @@ NSString * const ADJOdmInfoParameter = @"odm_info";
     subscriptionPackage.activityKind = ADJActivityKindSubscription;
     subscriptionPackage.suffix = @"";
     subscriptionPackage.parameters = parameters;
-    subscriptionPackage.callbackParameters = [ADJUtil deepCopyOfDictionary:subscription.callbackParameters];
-    subscriptionPackage.partnerParameters = [ADJUtil deepCopyOfDictionary:subscription.partnerParameters];
-    subscriptionPackage.parameters = [ADJUtil deepCopyOfDictionary:subscriptionPackage.parameters];
+    subscriptionPackage.callbackParameters = subscription.callbackParameters;
+    subscriptionPackage.partnerParameters = subscription.partnerParameters;
 
     return subscriptionPackage;
 }
@@ -214,7 +210,6 @@ NSString * const ADJOdmInfoParameter = @"odm_info";
     purchaseVerificationPackage.activityKind = ADJActivityKindPurchaseVerification;
     purchaseVerificationPackage.suffix = @"";
     purchaseVerificationPackage.parameters = parameters;
-    purchaseVerificationPackage.parameters = [ADJUtil deepCopyOfDictionary:purchaseVerificationPackage.parameters];
 
     return purchaseVerificationPackage;
 }
@@ -366,6 +361,7 @@ NSString * const ADJOdmInfoParameter = @"odm_info";
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.deviceType forKey:@"device_type"];
     [ADJPackageBuilder parameters:parameters setString:self.adjustConfig.environment forKey:@"environment"];
     [ADJPackageBuilder parameters:parameters setString:self.adjustConfig.externalDeviceId forKey:@"external_device_id"];
+    [self injectExternalUserIdToParameters:parameters];
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.fbAnonymousId forKey:@"fb_anon_id"];
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.installedAt forKey:@"installed_at"];
     [ADJPackageBuilder parameters:parameters setBool:YES forKey:@"needs_response_details"];
@@ -400,7 +396,8 @@ NSString * const ADJOdmInfoParameter = @"odm_info";
     return parameters;
 }
 
-- (NSMutableDictionary *)getEventParameters:(ADJEvent *)event {
+- (NSMutableDictionary *)getEventParameters:(ADJEvent *)event
+                          withEventSequence:(NSUInteger)eventSequence {
     NSMutableDictionary *parameters = [NSMutableDictionary dictionary];
 
     [ADJPackageBuilder parameters:parameters setString:self.adjustConfig.appToken forKey:@"app_token"];
@@ -417,6 +414,7 @@ NSString * const ADJOdmInfoParameter = @"odm_info";
     [ADJPackageBuilder parameters:parameters setString:event.callbackId forKey:@"event_callback_id"];
     [ADJPackageBuilder parameters:parameters setString:event.eventToken forKey:@"event_token"];
     [ADJPackageBuilder parameters:parameters setString:self.adjustConfig.externalDeviceId forKey:@"external_device_id"];
+    [self injectExternalUserIdToParameters:parameters];
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.fbAnonymousId forKey:@"fb_anon_id"];
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.installedAt forKey:@"installed_at"];
     [ADJPackageBuilder parameters:parameters setBool:YES forKey:@"needs_response_details"];
@@ -451,6 +449,10 @@ NSString * const ADJOdmInfoParameter = @"odm_info";
                                                        parameterName:@"Partner"];
     [ADJPackageBuilder parameters:parameters setDictionary:mergedCallbackParameters forKey:@"callback_params"];
     [ADJPackageBuilder parameters:parameters setDictionary:mergedPartnerParameters forKey:@"partner_params"];
+    if (eventSequence != 0) {
+        [ADJPackageBuilder parameters:parameters setUInteger:eventSequence forKey:@"seq"];
+    }
+
 
     [self addTrackingDataToParameters:parameters];
     [self addConsentDataToParameters:parameters forActivityKind:ADJActivityKindEvent];
@@ -469,7 +471,6 @@ NSString * const ADJOdmInfoParameter = @"odm_info";
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.versionNumber forKey:@"app_version_short"];
     [ADJPackageBuilder parameters:parameters setBool:YES forKey:@"attribution_deeplink"];
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.bundleIdentifier forKey:@"bundle_id"];
-    [ADJPackageBuilder parameters:parameters setDictionary:[self.globalParameters.callbackParameters copy] forKey:@"callback_params"];
     [ADJPackageBuilder parameters:parameters setDate:self.clickTime forKey:@"click_time"];
     [ADJPackageBuilder parameters:parameters setDictionary:[ADJUserDefaults getControlParams] forKey:@"control_params"];
     [ADJPackageBuilder parameters:parameters setDate1970:self.createdAt forKey:@"created_at"];
@@ -480,13 +481,13 @@ NSString * const ADJOdmInfoParameter = @"odm_info";
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.deviceType forKey:@"device_type"];
     [ADJPackageBuilder parameters:parameters setString:self.adjustConfig.environment forKey:@"environment"];
     [ADJPackageBuilder parameters:parameters setString:self.adjustConfig.externalDeviceId forKey:@"external_device_id"];
+    [self injectExternalUserIdToParameters:parameters];
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.fbAnonymousId forKey:@"fb_anon_id"];
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.installedAt forKey:@"installed_at"];
     [ADJPackageBuilder parameters:parameters setBool:YES forKey:@"needs_response_details"];
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.osName forKey:@"os_name"];
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.osVersion forKey:@"os_version"];
     [ADJPackageBuilder parameters:parameters setDictionary:self.deeplinkParameters forKey:@"params"];
-    [ADJPackageBuilder parameters:parameters setDictionary:[self.globalParameters.partnerParameters copy] forKey:@"partner_params"];
     [ADJPackageBuilder parameters:parameters setDate:self.purchaseTime forKey:@"purchase_time"];
     [ADJPackageBuilder parameters:parameters setDate:[ADJUserDefaults getSkadRegisterCallTimestamp] forKey:@"skadn_registered_at"];
     [ADJPackageBuilder parameters:parameters setString:source forKey:@"source"];
@@ -536,6 +537,7 @@ NSString * const ADJOdmInfoParameter = @"odm_info";
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.deviceType forKey:@"device_type"];
     [ADJPackageBuilder parameters:parameters setString:self.adjustConfig.environment forKey:@"environment"];
     [ADJPackageBuilder parameters:parameters setString:self.adjustConfig.externalDeviceId forKey:@"external_device_id"];
+    [self injectExternalUserIdToParameters:parameters];
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.fbAnonymousId forKey:@"fb_anon_id"];
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.installedAt forKey:@"installed_at"];
     [ADJPackageBuilder parameters:parameters setBool:YES forKey:@"needs_response_details"];
@@ -602,6 +604,7 @@ NSString * const ADJOdmInfoParameter = @"odm_info";
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.deviceType forKey:@"device_type"];
     [ADJPackageBuilder parameters:parameters setString:self.adjustConfig.environment forKey:@"environment"];
     [ADJPackageBuilder parameters:parameters setString:self.adjustConfig.externalDeviceId forKey:@"external_device_id"];
+    [self injectExternalUserIdToParameters:parameters];
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.fbAnonymousId forKey:@"fb_anon_id"];
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.installedAt forKey:@"installed_at"];
     [ADJPackageBuilder parameters:parameters setBool:YES forKey:@"needs_response_details"];
@@ -658,6 +661,7 @@ NSString * const ADJOdmInfoParameter = @"odm_info";
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.deviceType forKey:@"device_type"];
     [ADJPackageBuilder parameters:parameters setString:self.adjustConfig.environment forKey:@"environment"];
     [ADJPackageBuilder parameters:parameters setString:self.adjustConfig.externalDeviceId forKey:@"external_device_id"];
+    [self injectExternalUserIdToParameters:parameters];
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.installedAt forKey:@"installed_at"];
     [ADJPackageBuilder parameters:parameters setString:initiatedBy forKey:@"initiated_by"];
     [ADJPackageBuilder parameters:parameters setBool:YES forKey:@"needs_response_details"];
@@ -701,6 +705,7 @@ NSString * const ADJOdmInfoParameter = @"odm_info";
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.deviceType forKey:@"device_type"];
     [ADJPackageBuilder parameters:parameters setString:self.adjustConfig.environment forKey:@"environment"];
     [ADJPackageBuilder parameters:parameters setString:self.adjustConfig.externalDeviceId forKey:@"external_device_id"];
+    [self injectExternalUserIdToParameters:parameters];
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.installedAt forKey:@"installed_at"];
     [ADJPackageBuilder parameters:parameters setBool:YES forKey:@"needs_response_details"];
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.osName forKey:@"os_name"];
@@ -733,7 +738,6 @@ NSString * const ADJOdmInfoParameter = @"odm_info";
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.versionNumber forKey:@"app_version_short"];
     [ADJPackageBuilder parameters:parameters setBool:YES forKey:@"attribution_deeplink"];
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.bundleIdentifier forKey:@"bundle_id"];
-    [ADJPackageBuilder parameters:parameters setDictionary:[self.globalParameters.callbackParameters copy] forKey:@"callback_params"];
     [ADJPackageBuilder parameters:parameters setDate:self.clickTime forKey:@"click_time"];
     [ADJPackageBuilder parameters:parameters setDictionary:[ADJUserDefaults getControlParams] forKey:@"control_params"];
     [ADJPackageBuilder parameters:parameters setDate1970:self.createdAt forKey:@"created_at"];
@@ -744,13 +748,13 @@ NSString * const ADJOdmInfoParameter = @"odm_info";
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.deviceType forKey:@"device_type"];
     [ADJPackageBuilder parameters:parameters setString:self.adjustConfig.environment forKey:@"environment"];
     [ADJPackageBuilder parameters:parameters setString:self.adjustConfig.externalDeviceId forKey:@"external_device_id"];
+    [self injectExternalUserIdToParameters:parameters];
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.fbAnonymousId forKey:@"fb_anon_id"];
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.installedAt forKey:@"installed_at"];
     [ADJPackageBuilder parameters:parameters setBool:YES forKey:@"needs_response_details"];
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.osName forKey:@"os_name"];
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.osVersion forKey:@"os_version"];
     [ADJPackageBuilder parameters:parameters setDictionary:self.deeplinkParameters forKey:@"params"];
-    [ADJPackageBuilder parameters:parameters setDictionary:[self.globalParameters.partnerParameters copy] forKey:@"partner_params"];
     [ADJPackageBuilder parameters:parameters setDate:self.purchaseTime forKey:@"purchase_time"];
     [ADJPackageBuilder parameters:parameters setDate:[ADJUserDefaults getSkadRegisterCallTimestamp] forKey:@"skadn_registered_at"];
     [ADJPackageBuilder parameters:parameters setDate1970:(double)self.packageParams.startedAt forKey:@"started_at"];
@@ -797,7 +801,6 @@ NSString * const ADJOdmInfoParameter = @"odm_info";
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.versionNumber forKey:@"app_version_short"];
     [ADJPackageBuilder parameters:parameters setBool:YES forKey:@"attribution_deeplink"];
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.bundleIdentifier forKey:@"bundle_id"];
-    [ADJPackageBuilder parameters:parameters setDictionary:[self.globalParameters.callbackParameters copy] forKey:@"callback_params"];
     [ADJPackageBuilder parameters:parameters setDate:self.clickTime forKey:@"click_time"];
     [ADJPackageBuilder parameters:parameters setDictionary:[ADJUserDefaults getControlParams] forKey:@"control_params"];
     [ADJPackageBuilder parameters:parameters setDate1970:self.createdAt forKey:@"created_at"];
@@ -808,13 +811,13 @@ NSString * const ADJOdmInfoParameter = @"odm_info";
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.deviceType forKey:@"device_type"];
     [ADJPackageBuilder parameters:parameters setString:self.adjustConfig.environment forKey:@"environment"];
     [ADJPackageBuilder parameters:parameters setString:self.adjustConfig.externalDeviceId forKey:@"external_device_id"];
+    [self injectExternalUserIdToParameters:parameters];
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.fbAnonymousId forKey:@"fb_anon_id"];
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.installedAt forKey:@"installed_at"];
     [ADJPackageBuilder parameters:parameters setBool:YES forKey:@"needs_response_details"];
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.osName forKey:@"os_name"];
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.osVersion forKey:@"os_version"];
     [ADJPackageBuilder parameters:parameters setDictionary:self.deeplinkParameters forKey:@"params"];
-    [ADJPackageBuilder parameters:parameters setDictionary:[self.globalParameters.partnerParameters copy] forKey:@"partner_params"];
     [ADJPackageBuilder parameters:parameters setDate:self.purchaseTime forKey:@"purchase_time"];
     [ADJPackageBuilder parameters:parameters setDate:[ADJUserDefaults getSkadRegisterCallTimestamp] forKey:@"skadn_registered_at"];
     [ADJPackageBuilder parameters:parameters setDate1970:(double)self.packageParams.startedAt forKey:@"started_at"];
@@ -860,6 +863,7 @@ NSString * const ADJOdmInfoParameter = @"odm_info";
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.deviceType forKey:@"device_type"];
     [ADJPackageBuilder parameters:parameters setString:self.adjustConfig.environment forKey:@"environment"];
     [ADJPackageBuilder parameters:parameters setString:self.adjustConfig.externalDeviceId forKey:@"external_device_id"];
+    [self injectExternalUserIdToParameters:parameters];
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.fbAnonymousId forKey:@"fb_anon_id"];
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.installedAt forKey:@"installed_at"];
     [ADJPackageBuilder parameters:parameters setBool:YES forKey:@"needs_response_details"];
@@ -913,7 +917,6 @@ NSString * const ADJOdmInfoParameter = @"odm_info";
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.versionNumber forKey:@"app_version_short"];
     [ADJPackageBuilder parameters:parameters setBool:YES forKey:@"attribution_deeplink"];
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.bundleIdentifier forKey:@"bundle_id"];
-    [ADJPackageBuilder parameters:parameters setDictionary:[self.globalParameters.callbackParameters copy] forKey:@"callback_params"];
     [ADJPackageBuilder parameters:parameters setDictionary:[ADJUserDefaults getControlParams] forKey:@"control_params"];
     [ADJPackageBuilder parameters:parameters setDate1970:self.createdAt forKey:@"created_at"];
     [ADJPackageBuilder parameters:parameters setString:self.adjustConfig.defaultTracker forKey:@"default_tracker"];
@@ -921,12 +924,12 @@ NSString * const ADJOdmInfoParameter = @"odm_info";
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.deviceType forKey:@"device_type"];
     [ADJPackageBuilder parameters:parameters setString:self.adjustConfig.environment forKey:@"environment"];
     [ADJPackageBuilder parameters:parameters setString:self.adjustConfig.externalDeviceId forKey:@"external_device_id"];
+    [self injectExternalUserIdToParameters:parameters];
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.fbAnonymousId forKey:@"fb_anon_id"];
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.installedAt forKey:@"installed_at"];
     [ADJPackageBuilder parameters:parameters setBool:YES forKey:@"needs_response_details"];
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.osName forKey:@"os_name"];
     [ADJPackageBuilder parameters:parameters setString:self.packageParams.osVersion forKey:@"os_version"];
-    [ADJPackageBuilder parameters:parameters setDictionary:[self.globalParameters.partnerParameters copy] forKey:@"partner_params"];
     [ADJPackageBuilder parameters:parameters setDate:[ADJUserDefaults getSkadRegisterCallTimestamp] forKey:@"skadn_registered_at"];
     [ADJPackageBuilder parameters:parameters setDate1970:(double)self.packageParams.startedAt forKey:@"started_at"];
 
@@ -986,6 +989,12 @@ NSString * const ADJOdmInfoParameter = @"odm_info";
     if (self.adjustConfig.isIdfaReadingEnabled == NO) {
         [ADJPackageBuilder parameters:parameters setBool:YES forKey:@"ff_idfa_disabled"];
     }
+    if (self.adjustConfig.isIdfvReadingEnabled == NO) {
+        [ADJPackageBuilder parameters:parameters setBool:YES forKey:@"ff_idfv_disabled"];
+    }
+    if (self.adjustConfig.isFbIdReadingEnabled == NO) {
+        [ADJPackageBuilder parameters:parameters setBool:YES forKey:@"ff_fb_id_disabled"];
+    }
     if (self.adjustConfig.isAdServicesEnabled == NO) {
         [ADJPackageBuilder parameters:parameters setBool:YES forKey:@"ff_adserv_disabled"];
     }
@@ -997,6 +1006,9 @@ NSString * const ADJOdmInfoParameter = @"odm_info";
     }
     if (self.odmEnabled == YES) {
         [ADJPackageBuilder parameters:parameters setBool:YES forKey:@"ff_odm_enabled"];
+    }
+    if (self.remoteTriggerCallbackImplemented) {
+        [ADJPackageBuilder parameters:parameters setBool:YES forKey:@"ff_remote_triggers_callback"];
     }
 }
 
@@ -1014,6 +1026,26 @@ NSString * const ADJOdmInfoParameter = @"odm_info";
         [ADJPackageBuilder parameters:parameters setString:self.adjustConfig.storeInfo.storeAppId
                                forKey:@"store_app_id_from_client"];
     }
+}
+
+- (void)injectExternalUserIdToParameters:(NSMutableDictionary *)parameters {
+    // 1. nil - never set, empty string - removed, otherwise - currently set
+    // 2. the attribution handler builds its package on its own queue without internal state,
+    // so it reads the stored value instead of the one applied in call order
+    NSString *externalUserId = self.internalState != nil
+        ? self.internalState.externalUserId
+        : [ADJUserDefaults getExternalUserId];
+    if (externalUserId == nil) {
+        return;
+    }
+
+    BOOL isLoggedIn = externalUserId.length > 0;
+    if (isLoggedIn) {
+        NSString *encodedExternalUserId = [ADJUtil obfuscateExternalUserId:externalUserId
+                                                                  appToken:self.adjustConfig.appToken];
+        [ADJPackageBuilder parameters:parameters setString:encodedExternalUserId forKey:@"external_user_id"];
+    }
+    [ADJPackageBuilder parameters:parameters setBool:isLoggedIn forKey:@"external_user_logged_in"];
 }
 
 - (ADJActivityPackage *)defaultActivityPackage {
@@ -1040,6 +1072,15 @@ NSString * const ADJOdmInfoParameter = @"odm_info";
     NSString *valueString = [NSString stringWithFormat:@"%d", value];
     [ADJPackageBuilder parameters:parameters setString:valueString forKey:key];
 }
+
++ (void)parameters:(NSMutableDictionary *)parameters setUInteger:(NSUInteger)value forKey:(NSString *)key {
+    if (parameters == nil) {
+        return;
+    }
+    NSString *valueString = [NSString stringWithFormat:@"%lu", value];
+    [ADJPackageBuilder parameters:parameters setString:valueString forKey:key];
+}
+
 
 + (void)parameters:(NSMutableDictionary *)parameters setDouble:(double)value forKey:(NSString *)key {
     if (parameters == nil) {

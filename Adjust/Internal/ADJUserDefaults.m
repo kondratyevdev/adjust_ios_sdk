@@ -25,6 +25,8 @@ static NSString * const PREFS_KEY_LAST_SKAN_UPDATE_DATA = @"adj_last_skan_update
 static NSString * const PREFS_KEY_APP_FIRST_LAUNCH_TIME = @"adj_app_first_launch_time";
 static NSString * const PREFS_KEY_GOOGLE_ODM_INFO = @"adj_google_odm_info";
 static NSString * const PREFS_KEY_GOOGLE_ODM_INFO_PROCESSED = @"adj_google_odm_info_processed";
+static NSString * const PREFS_KEY_THIRD_PARTY_SHARING_SETTINGS = @"adj_third_party_sharing_settings";
+static NSString * const PREFS_KEY_EXTERNAL_USER_ID = @"adj_external_user_id";
 
 @implementation ADJUserDefaults
 
@@ -102,6 +104,10 @@ static NSString * const PREFS_KEY_GOOGLE_ODM_INFO_PROCESSED = @"adj_google_odm_i
 
 + (BOOL)getAdServicesTracked {
     return [[NSUserDefaults standardUserDefaults] boolForKey:PREFS_KEY_ADSERVICES_TRACKED];
+}
+
++ (void)removeAdServicesTracked {
+    [[NSUserDefaults standardUserDefaults] removeObjectForKey:PREFS_KEY_ADSERVICES_TRACKED];
 }
 
 + (void)saveSkadRegisterCallTimestamp:(NSDate *)callTime {
@@ -186,6 +192,34 @@ static NSString * const PREFS_KEY_GOOGLE_ODM_INFO_PROCESSED = @"adj_google_odm_i
     return [[NSUserDefaults standardUserDefaults] boolForKey:PREFS_KEY_GOOGLE_ODM_INFO_PROCESSED];
 }
 
++ (void)saveThirdPartySharingResult:(ADJThirdPartySharingResult *)thirdPartySharingResult {
+    [[NSUserDefaults standardUserDefaults] setObject:thirdPartySharingResult.thirdPartySharingSettingsJson
+                                              forKey:PREFS_KEY_THIRD_PARTY_SHARING_SETTINGS];
+}
+
++ (ADJThirdPartySharingResult *)getThirdPartySharingResult {
+    NSString *thirdPartySharingSettings = [[NSUserDefaults standardUserDefaults]
+                                           stringForKey:PREFS_KEY_THIRD_PARTY_SHARING_SETTINGS];
+
+    if (thirdPartySharingSettings == nil) {
+        return nil;
+    }
+
+    return [[ADJThirdPartySharingResult alloc] initWithThirdPartySharingSettings:thirdPartySharingSettings];
+}
+
++ (void)removeThirdPartySharingResult {
+    [[NSUserDefaults standardUserDefaults] removeObjectForKey:PREFS_KEY_THIRD_PARTY_SHARING_SETTINGS];
+}
+
++ (void)setExternalUserId:(NSString *)externalUserId {
+    [[NSUserDefaults standardUserDefaults] setObject:externalUserId forKey:PREFS_KEY_EXTERNAL_USER_ID];
+}
+
++ (NSString *)getExternalUserId {
+    return [[NSUserDefaults standardUserDefaults] stringForKey:PREFS_KEY_EXTERNAL_USER_ID];
+}
+
 + (void)clearAdjustStuff {
     [[NSUserDefaults standardUserDefaults] removeObjectForKey:PREFS_KEY_PUSH_TOKEN_DATA];
     [[NSUserDefaults standardUserDefaults] removeObjectForKey:PREFS_KEY_PUSH_TOKEN_STRING];
@@ -204,6 +238,8 @@ static NSString * const PREFS_KEY_GOOGLE_ODM_INFO_PROCESSED = @"adj_google_odm_i
     [[NSUserDefaults standardUserDefaults] removeObjectForKey:PREFS_KEY_APP_FIRST_LAUNCH_TIME];
     [[NSUserDefaults standardUserDefaults] removeObjectForKey:PREFS_KEY_GOOGLE_ODM_INFO];
     [[NSUserDefaults standardUserDefaults] removeObjectForKey:PREFS_KEY_GOOGLE_ODM_INFO_PROCESSED];
+    [[NSUserDefaults standardUserDefaults] removeObjectForKey:PREFS_KEY_THIRD_PARTY_SHARING_SETTINGS];
+    [[NSUserDefaults standardUserDefaults] removeObjectForKey:PREFS_KEY_EXTERNAL_USER_ID];
 }
 
 @end

@@ -50,14 +50,27 @@ static NSString * fbAppIdStatic = nil;
         if (window.Adjust) {
             return;
         }
+        
+        const ADJUST_WEB_BRIDGE_SDK_PREFIX = 'web-bridge5.9.0';
 
         // Adjust
         window.Adjust = {
+            _callbackMap: {},
+            _namedCallbackMap: {},
+
             _postMessage(methodName, parameters = {}, callbackId = "") {
+                if (window.top !== window.self) {
+                    return;
+                }
                 if (!this._adjustMessageHandler) {
+                    const errSubscriber = function(message) {
+                        if (typeof console !== "undefined") {
+                            console.log(message);
+                        }
+                    };
                     function canSend(okCheck, errReason) {
                         if (!okCheck) {
-                            if (errSubscriber) {
+                            if (typeof errSubscriber === "function") {
                                 errSubscriber("Cannot send message to native sdk ".concat(errReason));
                             }
                         }
@@ -88,34 +101,48 @@ static NSString * fbAppIdStatic = nil;
             },
 
             _handleGetterFromObjC: function(callback, callbackId) {
-                window[callbackId] = function(value) {
-                    if(callbackId.includes("adjust_getAttribution")) {
-                        const parsedValue = JSON.parse(value);
-                        callback(parsedValue);
-                    } else {
-                        callback(value);
-                    }
-                    delete window[callbackId];
-                };
+                if (!callbackId || typeof callback !== "function") {
+                    return;
+                }
+                this._callbackMap[callbackId] = callback;
             },
 
             _handleCallbackFromObjC: function(callback, callbackId) {
-                window[callbackId] = function(value) {
-                    if(callbackId.includes("adjust_deferredDeeplinkCallback")) {
-                        callback(value);
-                    } else {
-                        const parsedValue = JSON.parse(value);
-                        callback(parsedValue);
-                    }
-                };
+                if (!callbackId || typeof callback !== "function") {
+                    return;
+                }
+                this._namedCallbackMap[callbackId] = callback;
+            },
+
+            _nativeCallback: function(message) {
+                if (!message || typeof message !== "object") {
+                    return;
+                }
+
+                const callbackId = message.callbackId;
+                if (!callbackId || typeof callbackId !== "string") {
+                    return;
+                }
+
+                const callbackValue = Object.prototype.hasOwnProperty.call(message, "data")
+                    ? message.data
+                    : null;
+
+                const getterCallback = this._callbackMap[callbackId];
+                if (typeof getterCallback === "function") {
+                    getterCallback(callbackValue);
+                    delete this._callbackMap[callbackId];
+                    return;
+                }
+
+                const namedCallback = this._namedCallbackMap[callbackId];
+                if (typeof namedCallback === "function") {
+                    namedCallback(callbackValue);
+                }
             },
 
             initSdk: function(adjustConfig) {
                 if (adjustConfig) {
-                    if (!adjustConfig.getSdkPrefix()) {
-                        adjustConfig.setSdkPrefix(this.getSdkPrefix());
-                    }
-                    adjustConfig.setSdkPrefix(this.getSdkPrefix());
                     this._postMessage("adjust_initSdk", adjustConfig);
                 }
             },
@@ -139,7 +166,7 @@ static NSString * fbAppIdStatic = nil;
             getSdkVersion: function(getSdkVersionCallback) {
                 const callbackId = window.randomCallbackIdWithPrefix("adjust_getSdkVersion") ;
                 this._handleGetterFromObjC(getSdkVersionCallback, callbackId);
-                this._postMessage("adjust_getSdkVersion", {sdkPrefix: this.getSdkPrefix()}, callbackId);
+                this._postMessage("adjust_getSdkVersion", {sdkPrefix: ADJUST_WEB_BRIDGE_SDK_PREFIX}, callbackId);
             },
 
             getIdfa: function(getIdfaCallback) {
@@ -160,6 +187,12 @@ static NSString * fbAppIdStatic = nil;
                 this._postMessage("adjust_getAdid", null, callbackId);
             },
 
+            getAdidWithTimeout: function(timeoutMs, getAdidCallbackWithTimeout) {
+                const callbackId = window.randomCallbackIdWithPrefix("adjust_getAdidWithTimeout");
+                this._handleGetterFromObjC(getAdidCallbackWithTimeout, callbackId);
+                this._postMessage("adjust_getAdidWithTimeout", { timeoutMs: timeoutMs }, callbackId);
+            },
+
             isEnabled: function(isEnabledCallback) {
                 const callbackId = window.randomCallbackIdWithPrefix("adjust_isEnabled") ;
                 this._handleGetterFromObjC(isEnabledCallback, callbackId);
@@ -172,12 +205,16 @@ static NSString * fbAppIdStatic = nil;
                 this._postMessage("adjust_getAttribution", null, callbackId);
             },
 
-            getSdkPrefix: function() {
-                if (this.sdkPrefix) {
-                    return this.sdkPrefix;
-                } else {
-                    return 'web-bridge5.4.4';
-                }
+            getAttributionWithTimeout: function(timeoutMs, getAttributionCallbackWithTimeout) {
+                const callbackId = window.randomCallbackIdWithPrefix("adjust_getAttributionWithTimeout");
+                this._handleGetterFromObjC(getAttributionCallbackWithTimeout, callbackId);
+                this._postMessage("adjust_getAttributionWithTimeout", { timeoutMs: timeoutMs }, callbackId);
+            },
+
+            getThirdPartySharingSettingsWithTimeout: function(timeoutMs, getThirdPartySharingCallbackWithTimeout) {
+                const callbackId = window.randomCallbackIdWithPrefix("adjust_getThirdPartySharingSettingsWithTimeout");
+                this._handleGetterFromObjC(getThirdPartySharingCallbackWithTimeout, callbackId);
+                this._postMessage("adjust_getThirdPartySharingSettingsWithTimeout", { timeoutMs: timeoutMs }, callbackId);
             },
 
             trackEvent: function(adjustEvent) {
@@ -289,6 +326,20 @@ static NSString * fbAppIdStatic = nil;
             setExternalDeviceIdInDelay: function(externalDeviceId) {
                 this._postMessage("adjust_setExternalDeviceIdInDelay", { "externalDeviceId" : externalDeviceId });
             },
+
+            setExternalUserId: function(externalUserId) {
+                this._postMessage("adjust_setExternalUserId", { "externalUserId" : externalUserId });
+            },
+
+            getExternalUserId: function(getExternalUserIdCallback) {
+                const callbackId = window.randomCallbackIdWithPrefix("adjust_getExternalUserId");
+                this._handleGetterFromObjC(getExternalUserIdCallback, callbackId);
+                this._postMessage("adjust_getExternalUserId", null, callbackId);
+            },
+
+            removeExternalUserId: function() {
+                this._postMessage("adjust_removeExternalUserId");
+            },
         };
 
         // AdjustEvent
@@ -368,12 +419,14 @@ static NSString * fbAppIdStatic = nil;
             this.appToken = appToken;
             this.environment = environment;
             this.logLevel = null;
-            this.sdkPrefix = null;
+            this.sdkPrefix = ADJUST_WEB_BRIDGE_SDK_PREFIX;
             this.defaultTracker = null;
             this.externalDeviceId = null;
             this.sendInBackground = null;
             this.isAdServicesEnabled = null;
             this.isIdfaReadingAllowed = null;
+            this.isIdfvReadingAllowed = null;
+            this.isFbIdReadingEnabled = null;
             this.isCostDataInAttributionEnabled = null;
             this.isDeferredDeeplinkOpeningEnabled = null;
             this.isSkanAttributionHandlingEnabled = null;
@@ -391,12 +444,14 @@ static NSString * fbAppIdStatic = nil;
 
             //config callbacks
             this.attributionCallback = null;
+            this.thirdPartySharingSettingsChangedCallback = null;
             this.eventSuccessCallback = null;
             this.eventFailureCallback = null;
             this.sessionSuccessCallback = null;
             this.sessionFailureCallback = null;
             this.skanUpdatedCallback = null;
             this.deferredDeeplinkCallback = null;
+            this.remoteTriggerCallback = null;
 
             //fb parameters
             this.fbPixelDefaultEventToken = null;
@@ -417,12 +472,6 @@ static NSString * fbAppIdStatic = nil;
         AdjustConfig.LogLevelAssert = 'ASSERT';
         AdjustConfig.LogLevelSuppress = 'SUPPRESS';
 
-        AdjustConfig.prototype.getSdkPrefix = function() {
-            return this.sdkPrefix;
-        };
-        AdjustConfig.prototype.setSdkPrefix = function(sdkPrefix) {
-            this.sdkPrefix = sdkPrefix;
-        };
         AdjustConfig.prototype.setDefaultTracker = function(defaultTracker) {
             this.defaultTracker = defaultTracker;
         };
@@ -443,6 +492,17 @@ static NSString * fbAppIdStatic = nil;
         };
         AdjustConfig.prototype.disableIdfaReading = function() {
             this.isIdfaReadingAllowed = false;
+        };
+        AdjustConfig.prototype.disableIdfvReading = function() {
+            this.isIdfvReadingAllowed = false;
+        };
+        AdjustConfig.prototype.disableFbIdReading = function() {
+            this.isFbIdReadingEnabled = false;
+        };
+        AdjustConfig.prototype.disableDeviceIdsReading = function() {
+            this.isIdfaReadingAllowed = false;
+            this.isIdfvReadingAllowed = false;
+            this.isFbIdReadingEnabled = false;
         };
         AdjustConfig.prototype.disableSkanAttributionHandling = function() {
             this.isSkanAttributionHandlingEnabled = false;
@@ -497,6 +557,12 @@ static NSString * fbAppIdStatic = nil;
             this.attributionCallback = callbackId;
         };
 
+        AdjustConfig.prototype.setThirdPartySharingSettingsChangedCallback = function(thirdPartySharingSettingsChangedCallback) {
+            const callbackId = window.randomCallbackIdWithPrefix("adjust_thirdPartySharingSettingsChangedCallback");
+            Adjust._handleCallbackFromObjC(thirdPartySharingSettingsChangedCallback, callbackId);
+            this.thirdPartySharingSettingsChangedCallback = callbackId;
+        };
+
         AdjustConfig.prototype.setEventSuccessCallback = function(eventSuccessCallback) {
             const callbackId = window.randomCallbackIdWithPrefix("adjust_eventSuccessCallback");
             Adjust._handleCallbackFromObjC(eventSuccessCallback, callbackId);
@@ -531,6 +597,12 @@ static NSString * fbAppIdStatic = nil;
             const callbackId = window.randomCallbackIdWithPrefix("adjust_skanUpdatedCallback");
             Adjust._handleCallbackFromObjC(skanUpdatedCallback, callbackId);
             this.skanUpdatedCallback = callbackId;
+        };
+
+        AdjustConfig.prototype.setRemoteTriggerCallback = function(remoteTriggerCallback) {
+            const callbackId = window.randomCallbackIdWithPrefix("adjust_remoteTriggerCallback");
+            Adjust._handleCallbackFromObjC(remoteTriggerCallback, callbackId);
+            this.remoteTriggerCallback = callbackId;
         };
 
         // AdjustStoreInfo

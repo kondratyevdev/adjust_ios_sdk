@@ -41,6 +41,11 @@ NSString * const ADJWBAddGlobalPartnerParameterMethodName = @"adjust_addGlobalPa
 NSString * const ADJWBRemoveGlobalPartnerParameterMethodName = @"adjust_removeGlobalPartnerParameter";
 NSString * const ADJWBRemoveGlobalPartnerParametersMethodName = @"adjust_removeGlobalPartnerParameters";
 
+// AdjustWebbridge External User ID method name
+NSString * const ADJWBSetExternalUserIdMethodName = @"adjust_setExternalUserId";
+NSString * const ADJWBGetExternalUserIdMethodName = @"adjust_getExternalUserId";
+NSString * const ADJWBRemoveExternalUserIdMethodName = @"adjust_removeExternalUserId";
+
 // AdjustWebbridge Getter APIs method name
 NSString * const ADJWBIsEnabledMethodName = @"adjust_isEnabled";
 NSString * const ADJWBGetSdkVersionMethodName = @"adjust_getSdkVersion";
@@ -48,6 +53,9 @@ NSString * const ADJWBGetIdfaMethodName = @"adjust_getIdfa";
 NSString * const ADJWBGetIdfvMethodName = @"adjust_getIdfv";
 NSString * const ADJWBGetAdidMethodName = @"adjust_getAdid";
 NSString * const ADJWBGetAttributionMethodName = @"adjust_getAttribution";
+NSString * const ADJWBGetAdidWithTimeoutMethodName = @"adjust_getAdidWithTimeout";
+NSString * const ADJWBGetAttributionWithTimeoutMethodName = @"adjust_getAttributionWithTimeout";
+NSString * const ADJWBGetThirdPartySharingSettingsWithTimeoutMethodName = @"adjust_getThirdPartySharingSettingsWithTimeout";
 NSString * const ADJWBAppTrackingAuthorizationStatus = @"adjust_appTrackingAuthorizationStatus";
 
 // AdjustWebbridge Config keys
@@ -62,6 +70,8 @@ NSString * const ADJWBSendInBackgroundConfigKey = @"sendInBackground";
 NSString * const ADJWBNeedsCostConfigKey = @"isCostDataInAttributionEnabled";
 NSString * const ADJWBAllowAdServicesInfoReadingConfigKey = @"isAdServicesEnabled";
 NSString * const ADJWBIsIdfaReadingAllowedConfigKey = @"isIdfaReadingAllowed";
+NSString * const ADJWBIsIdfvReadingAllowedConfigKey = @"isIdfvReadingAllowed";
+NSString * const ADJWBIsFbIdReadingEnabledConfigKey = @"isFbIdReadingEnabled";
 NSString * const ADJWBIsSkanAttributionHandlingEnabledConfigKey = @"isSkanAttributionHandlingEnabled";
 NSString * const ADJWBIsDeferredDeeplinkOpeningEnabledConfigKey = @"isDeferredDeeplinkOpeningEnabled";
 NSString * const ADJWBIsCoppaComplianceEnabledConfigKey = @"isCoppaComplianceEnabled";
@@ -81,12 +91,14 @@ NSString * const ADJWBStoreAppIdConfigKey = @"storeAppId";
 
 // AdjustWebbridge Callbacks method name
 NSString * const ADJWBAttributionCallbackConfigKey = @"attributionCallback";
+NSString * const ADJWBThirdPartySharingSettingsChangedCallbackConfigKey = @"thirdPartySharingSettingsChangedCallback";
 NSString * const ADJWBEventSuccessCallbackConfigKey = @"eventSuccessCallback";
 NSString * const ADJWBEventFailureCallbackConfigKey = @"eventFailureCallback";
 NSString * const ADJWBSessionSuccessCallbackConfigKey = @"sessionSuccessCallback";
 NSString * const ADJWBSessionFailureCallbackConfigKey = @"sessionFailureCallback";
 NSString * const ADJWBSkanUpdatedCallbackConfigKey = @"skanUpdatedCallback";
 NSString * const ADJWBDeferredDeeplinkCallbackConfigKey = @"deferredDeeplinkCallback";
+NSString * const ADJWBRemoteTriggerCallbackConfigKey = @"remoteTriggerCallback";
 
 // AdjustWebbridge Track Event keys
 NSString * const ADJWBEventTokenEventKey = @"eventToken";

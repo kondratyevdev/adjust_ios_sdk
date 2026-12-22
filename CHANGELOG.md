@@ -1,3 +1,127 @@
+### Version 5.9.0 (16th December 2026)
+#### Added
+- Added support for external user ID, a custom value that you can assign to a user. You can set, read and remove it by calling the `setExternalUserId:`, `externalUserIdWithCompletionHandler:` and `removeExternalUserId` methods of the `Adjust` API.
+
+#### Fixed
+- Fixed a crash in purchase verification that could occur when the app lost focus while a verification request was in flight.
+
+#### Changed
+- CocoaPods trunk is read-only since 2nd December 2026, so this version is not published there. Use Swift Package Manager (recommended) or Carthage.
+
+---
+
+### Version 5.8.2 (16th November 2026)
+#### Added
+- Added `AdjustGoogleOdmPlugin` Swift Package Manager package.
+
+---
+
+### Version 5.8.1 (23rd October 2026)
+#### Fixed
+- Fixed a crash that could occur after downgrading the SDK when global callback or partner parameters were persisted.
+  
+#### Changed
+- Updated the Adjust Signature library version to 5.8.0.
+
+---
+
+### Version 5.8.0 (6th August 2026)
+#### Added
+- Added `disableDeviceIdsReading` method to `ADJConfig` as an umbrella method alternative to invoking individual device ID disabling methods.
+
+#### Changed
+- Updated the Adjust Signature library version to 5.0.0.
+
+---
+
+### Version 5.7.0 (28th May 2026)
+#### Added
+- Added `thirdPartySharingSettingsWithTimeout:completionHandler:` to the `Adjust` API and `adjustThirdPartySharingSettingsChanged:` to `AdjustDelegate` for reading current third-party-sharing settings from the Adjust backend and receiving updates when they change.
+
+---
+
+### Version 5.6.2 (17th April 2026)
+#### Changed
+- Updated the Adjust Signature library version to 3.67.0.
+
+---
+
+### Version 5.6.1 (2nd April 2026)
+#### Fixed
+- Added handling for certain edge cases in which ODM info was not being sent.
+
+---
+
+### Version 5.6.0 (30th March 2026)
+#### Added
+- Added ability to get informed about remote triggers from backend.
+
+---
+
+### Version 5.5.4 (23rd March 2026)
+#### Added
+- Added dedicated ODM plugin framework targets.
+
+#### Changed
+- Hardened SDK persistence and asynchronous processing against crashes caused by concurrent mutation of shared state and API objects.
+
+---
+
+### Version 5.5.3 (6th March 2026)
+#### Fixed
+- Hardened web view bridge security.
+
+#### Changed
+- Dropped support for embedded iframe for security reasons.
+
+---
+
+### Version 5.5.2 (23rd January 2026)
+#### Added
+- Added `AdjustGoogleOdmPlugin` subspec which does not depend on the main `Adjust` subspec.
+
+#### Changed
+- Updated `resolveLinkWithUrl:resolveUrlSuffixArray:callback:` flow to speed up link resolution.
+- Updated `requestAppTrackingAuthorizationWithCompletionHandler:` to return `NSUIntegerMax` as an error indicator when the device doesn't support `AppTrackingTransparency.framework` or when the framework isn't linked.
+
+---
+
+### Version 5.5.1 (5th January 2026)
+#### Fixed
+- Fixed infinite recursion issue in `ADJLinkResolution` where link resolution would continue making unnecessary network requests when the URL stopped changing between redirects. The resolution now stops immediately when the URL remains unchanged, preventing delays in certain scenarios.
+
+#### Changed
+- Replaced `NSLog` with Unified Logging (`os_log`) for SDK log output.
+- Improved backoff strategy and Apple Ads flows.
+
+---
+
+### Version 5.5.0 (5th December 2025)
+#### Added
+- Added `getAdidWithTimeout` method to the `Adjust` API to allow retrieving the ADID with a specified timeout. If the value is not obtained in time, nil is returned.
+- Added `getAttributionWithTimeout` method to the `Adjust` API to allow retrieving the current attribution information with a specified timeout. If the value is not obtained in time, nil is returned.
+
+#### Fixed
+- Added missing `disableIdfvReading` method on `AdjustConfig` in iOS web bridge.
+
+#### Changed
+- Updated the Adjust Signature library version to 3.62.0.
+
+---
+
+### Version 5.4.6 (23rd October 2025)
+#### Changed
+- Updated the Adjust Signature library version to 3.61.0.
+- Updated link resolution logic to include new Adjust domains where link resolution ends.
+
+---
+
+### Version 5.4.5 (26th September 2025)
+#### Fixed
+- Updated the Swift Package Manager dependency constraint for `GoogleAdsOnDeviceConversion` to ensure compatibility with version 3.x.x (https://github.com/adjust/ios_sdk/issues/773).
+
+---
+
 ### Version 5.4.4 (25th August 2025)
 #### Added
 - Added support for processing deferred deep links in session responses.
@@ -1474,4 +1598,5 @@ In case you were using beta version of the SDK v5, please switch to the official
 ### Version 1.0.0 (30th July 2012)
 #### Added
 - Initial release of the adjust SDK for iOS.
+
 

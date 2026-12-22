@@ -26,10 +26,14 @@
 #import "ADJPurchaseVerificationHandler.h"
 #import "ADJPurchaseVerificationResult.h"
 #import "ADJAdRevenue.h"
+#import "ADJAppStorePurchase.h"
+#import "ADJAppStoreSubscription.h"
 #import "ADJDeeplink.h"
 #import <stdatomic.h>
 #import <stdbool.h>
 #import "ADJOdmManager.h"
+#import "ADJEventMetadata.h"
+#import "ADJRemoteTrigger.h"
 
 NSString * const ADJClickSourceAdServices = @"apple_ads";
 NSString * const ADJClickSourceDeepLink = @"deeplink";
@@ -40,10 +44,12 @@ typedef void (^activityHandlerBlockI)(ADJActivityHandler * activityHandler);
 
 static NSString   * const kActivityStateFilename                = @"AdjustIoActivityState";
 static NSString   * const kAttributionFilename                  = @"AdjustIoAttribution";
+static NSString   * const kEventMetadataFilename                = @"AdjustEventMetadata";
 static NSString   * const kGlobalCallbackParametersFilename     = @"AdjustSessionCallbackParameters";
 static NSString   * const kGlobalPartnerParametersFilename      = @"AdjustSessionPartnerParameters";
 static NSString   * const kAdjustPrefix                         = @"adjust_";
 static const char * const kInternalQueueName                    = "io.adjust.ActivityQueue";
+static const void * const kInternalQueueKey                     = &kInternalQueueKey;
 static const char * const kWaitingForAttQueueName               = "io.adjust.WaitingForAttQueue";
 static NSString   * const kForegroundTimerName                  = @"Foreground timer";
 static NSString   * const kBackgroundTimerName                  = @"Background timer";
@@ -88,6 +94,12 @@ const BOOL kSkanRegisterLockWindow = NO;
         self.offline = NO;
 
         self.preLaunchActionsArray = [[NSMutableArray alloc] init];
+        self.cachedAttributionReadCallbacksArray = [[NSMutableArray alloc] init];
+        self.cachedAdidReadCallbacksArray = [[NSMutableArray alloc] init];
+        self.cachedAttributionTimeoutCallbacksArray = [[NSMutableArray alloc] init];
+        self.cachedAdidTimeoutCallbacksArray = [[NSMutableArray alloc] init];
+        self.cachedThirdPartySharingTimeoutCallbacksArray = [[NSMutableArray alloc] init];
+
     }
     return self;
 }
@@ -103,9 +115,9 @@ const BOOL kSkanRegisterLockWindow = NO;
 @property (nonatomic, strong) ADJSdkClickHandler *sdkClickHandler;
 @property (nonatomic, strong) ADJPurchaseVerificationHandler *purchaseVerificationHandler;
 @property (nonatomic, strong) ADJActivityState *activityState;
+@property (nonatomic, strong) ADJEventMetadata *eventsMetadata;
 @property (nonatomic, strong) ADJTimerCycle *foregroundTimer;
 @property (nonatomic, strong) ADJTimerOnce *backgroundTimer;
-@property (nonatomic, assign) NSInteger adServicesRetriesLeft;
 @property (nonatomic, strong) ADJInternalState *internalState;
 @property (nonatomic, strong) ADJPackageParams *packageParams;
 @property (nonatomic, strong) ADJGlobalParameters *globalParameters;
@@ -126,17 +138,68 @@ const BOOL kSkanRegisterLockWindow = NO;
 @property (nonatomic, copy) NSString* purchaseVerificationPath;
 @property (nonatomic, copy) ADJResolvedDeeplinkBlock cachedDeeplinkResolutionCallback;
 @property (nonatomic, copy) ADJAttribution *attribution;
+@property (nonatomic, copy) ADJThirdPartySharingResult *thirdPartySharingResult;
 @property (nonatomic, strong) ADJOdmManager *odmManager;
 
 - (void)prepareDeeplinkI:(ADJActivityHandler *_Nullable)selfI
             deeplink:(NSURL *_Nullable)deeplink NS_EXTENSION_UNAVAILABLE_IOS("");
+- (BOOL)isInternalQueue;
+- (ADJActivityState *_Nullable)activityStateCopy;
+- (ADJGlobalParameters *_Nullable)globalParametersCopy;
+- (ADJPackageParams *_Nullable)packageParamsCopy;
+- (ADJConfig *_Nullable)adjustConfigCopy;
+- (void)updateActivityStateWithBlock:(void (^_Nonnull)(ADJActivityState * _Nonnull activityState))block;
 
 @end
 
 #pragma mark -
+@implementation ADJTimeoutCallback
+
+- (instancetype)initWithAttributionCallback:(ADJAttributionGetterBlock)attributionCallback
+                                  timeoutMs:(NSInteger)timeoutMs {
+    self = [super init];
+    if (self) {
+        _attributionCallback = attributionCallback;
+        _adidCallback = nil;
+        _thirdPartySharingCallback = nil;
+        _timeoutMs = timeoutMs;
+        _timeoutBlock = nil;
+    }
+    return self;
+}
+
+- (instancetype)initWithAdidCallback:(ADJAdidGetterBlock)adidCallback
+                           timeoutMs:(NSInteger)timeoutMs {
+    self = [super init];
+    if (self) {
+        _attributionCallback = nil;
+        _adidCallback = adidCallback;
+        _thirdPartySharingCallback = nil;
+        _timeoutMs = timeoutMs;
+        _timeoutBlock = nil;
+    }
+    return self;
+}
+
+- (instancetype)initWithThirdPartySharingCallback:(ADJThirdPartySharingGetterBlock)thirdPartySharingCallback
+                                        timeoutMs:(NSInteger)timeoutMs {
+    self = [super init];
+    if (self) {
+        _attributionCallback = nil;
+        _adidCallback = nil;
+        _thirdPartySharingCallback = thirdPartySharingCallback;
+        _timeoutMs = timeoutMs;
+        _timeoutBlock = nil;
+    }
+    return self;
+}
+
+@end
+
 @implementation ADJActivityHandler
 
 @synthesize trackingStatusManager = _trackingStatusManager;
+@synthesize adServicesManager = _adServicesManager;
 
 - (id)initWithConfig:(ADJConfig *_Nullable)adjustConfig
       savedPreLaunch:(ADJSavedPreLaunch * _Nullable)savedPreLaunch
@@ -181,7 +244,7 @@ const BOOL kSkanRegisterLockWindow = NO;
         [ADJAdjustFactory.logger warn:@"App Tracking Transparency framework usage has been disabled"];
     }
 
-    self.adjustConfig = adjustConfig;
+    self.adjustConfig = [adjustConfig copy];
     self.savedPreLaunch = savedPreLaunch;
     self.adjustDelegate = adjustConfig.delegate;
     self.cachedDeeplinkResolutionCallback = deepLinkResolutionCallback;
@@ -192,16 +255,15 @@ const BOOL kSkanRegisterLockWindow = NO;
     [self.logger lockLogLevel];
 
     // inject app token be available in activity state
-    [ADJUtil launchSynchronisedWithObject:[ADJActivityState class]
-                                    block:^{
-        [ADJActivityState saveAppToken:adjustConfig.appToken];
-        [ADJActivityState setEventDeduplicationIdsArraySize:adjustConfig.eventDeduplicationIdsMaxSize];
-    }];
+    [ADJActivityState saveAppToken:self.adjustConfig.appToken];
+    [ADJActivityState setEventDeduplicationIdsArraySize:self.adjustConfig.eventDeduplicationIdsMaxSize];
 
     // read files to have sync values available
     [self readAttribution];
+    [self readThirdPartySharingResult];
     [self readActivityState];
-    
+    [self readEventsMetadata];
+
     // register SKAdNetwork attribution if we haven't already
     if (self.adjustConfig.isSkanAttributionEnabled) {
         NSNumber *numConversionValue = [NSNumber numberWithInteger:kSkanRegisterConversionValue];
@@ -221,6 +283,7 @@ const BOOL kSkanRegisterLockWindow = NO;
     }
 
     self.internalState = [[ADJInternalState alloc] init];
+    self.internalState.externalUserId = [ADJUserDefaults getExternalUserId];
 
     if (savedPreLaunch.enabled != nil) {
         BOOL newEnabled = [savedPreLaunch.enabled boolValue];
@@ -249,11 +312,11 @@ const BOOL kSkanRegisterLockWindow = NO;
     // does not have the session response by default
     self.internalState.sessionResponseProcessed = NO;
 
-    self.adServicesRetriesLeft = kAdServicesdRetriesCount;
-
     self.trackingStatusManager = [[ADJTrackingStatusManager alloc] initWithActivityHandler:self];
+    self.adServicesManager = [[ADJAdServicesManager alloc] initWithActivityHandler:self];
 
     self.internalQueue = dispatch_queue_create(kInternalQueueName, DISPATCH_QUEUE_SERIAL);
+    dispatch_queue_set_specific(self.internalQueue, kInternalQueueKey, (void *)kInternalQueueKey, NULL);
 
     self.firstSessionDelayManager =
         [[ADJFirstSessionDelayManager alloc] initWithActivityHandler:self];
@@ -266,6 +329,111 @@ const BOOL kSkanRegisterLockWindow = NO;
     [self addNotificationObserver];
 
     return self;
+}
+
+- (BOOL)isInternalQueue {
+    return dispatch_get_specific(kInternalQueueKey) == kInternalQueueKey;
+}
+
+- (ADJActivityState *)activityStateCopy {
+    if (self.activityState == nil) {
+        return nil;
+    }
+    if (self.internalQueue == nil || [self isInternalQueue]) {
+        return [self.activityState deepCopy];
+    }
+
+    __block ADJActivityState *snapshot = nil;
+    dispatch_sync(self.internalQueue, ^{
+        if (self.activityState != nil) {
+            snapshot = [self.activityState deepCopy];
+        }
+    });
+    return snapshot;
+}
+
+- (ADJGlobalParameters *)globalParametersCopy {
+    if (self.globalParameters == nil) {
+        return nil;
+    }
+    if (self.internalQueue == nil || [self isInternalQueue]) {
+        return [self.globalParameters deepCopy];
+    }
+
+    __block ADJGlobalParameters *snapshot = nil;
+    dispatch_sync(self.internalQueue, ^{
+        if (self.globalParameters != nil) {
+            snapshot = [self.globalParameters deepCopy];
+        }
+    });
+    return snapshot;
+}
+
+- (ADJPackageParams *)packageParamsCopy {
+    if (self.packageParams == nil) {
+        return nil;
+    }
+    if (self.internalQueue == nil || [self isInternalQueue]) {
+        return [self.packageParams copy];
+    }
+
+    __block ADJPackageParams *snapshot = nil;
+    dispatch_sync(self.internalQueue, ^{
+        if (self.packageParams != nil) {
+            snapshot = [self.packageParams copy];
+        }
+    });
+    return snapshot;
+}
+
+- (ADJPackageParams *)packageParamsForIdfaCache {
+    if (self.packageParams == nil) {
+        return nil;
+    }
+    if (self.internalQueue == nil || [self isInternalQueue]) {
+        return self.packageParams;
+    }
+
+    __block ADJPackageParams *params = nil;
+    dispatch_sync(self.internalQueue, ^{
+        params = self.packageParams;
+    });
+    return params;
+}
+
+- (ADJConfig *)adjustConfigCopy {
+    if (self.adjustConfig == nil) {
+        return nil;
+    }
+    if (self.internalQueue == nil || [self isInternalQueue]) {
+        return [self.adjustConfig copy];
+    }
+
+    __block ADJConfig *snapshot = nil;
+    dispatch_sync(self.internalQueue, ^{
+        if (self.adjustConfig != nil) {
+            snapshot = [self.adjustConfig copy];
+        }
+    });
+    return snapshot;
+}
+
+- (void)updateActivityStateWithBlock:(void (^)(ADJActivityState *activityState))block {
+    if (block == nil) {
+        return;
+    }
+    if (self.internalQueue == nil || [self isInternalQueue]) {
+        if (self.activityState != nil) {
+            block(self.activityState);
+        }
+        return;
+    }
+
+    dispatch_sync(self.internalQueue, ^{
+        if (self.activityState != nil) {
+            block(self.activityState);
+        }
+    });
 }
 
 - (void)applicationDidBecomeActive {
@@ -289,6 +457,7 @@ const BOOL kSkanRegisterLockWindow = NO;
 }
 
 - (void)trackEvent:(ADJEvent *)event {
+    ADJEvent *eventSnapshot = [event copy];
     [self.firstSessionDelayManager processApiAction:@"track event"
                                         isPreLaunch:NO
                                           withBlock:^(ADJActivityHandler * selfI) {
@@ -296,12 +465,15 @@ const BOOL kSkanRegisterLockWindow = NO;
         if (selfI.activityState == nil) {
             [selfI startI:selfI];
         }
-        [selfI eventI:selfI event:event];
+        [selfI eventI:selfI event:eventSnapshot];
     }];
 }
 
 - (void)finishedTracking:(ADJResponseData *)responseData {
     [self checkConversionValue:responseData];
+
+    // process remote triggers from any response
+    [self processRemoteTriggers:responseData];
 
     // redirect session responses to attribution handler to check for attribution information
     if ([responseData isKindOfClass:[ADJSessionResponseData class]]) {
@@ -322,6 +494,12 @@ const BOOL kSkanRegisterLockWindow = NO;
     // check if it's an event response
     if ([responseData isKindOfClass:[ADJEventResponseData class]]) {
         [self launchEventResponseTasks:(ADJEventResponseData*)responseData];
+        return;
+    }
+
+    // check if it's a third party sharing response
+    if ([responseData isKindOfClass:[ADJThirdPartySharingResponseData class]]) {
+        [self launchThirdPartySharingResponseTasks:(ADJThirdPartySharingResponseData *)responseData];
         return;
     }
 
@@ -361,6 +539,15 @@ const BOOL kSkanRegisterLockWindow = NO;
                 selfInject:self
                      block:^(ADJActivityHandler * selfI) {
                          [selfI launchAttributionResponseTasksI:selfI attributionResponseData:attributionResponseData];
+                     }];
+}
+
+- (void)launchThirdPartySharingResponseTasks:(ADJThirdPartySharingResponseData *)thirdPartySharingResponseData {
+    [ADJUtil launchInQueue:self.internalQueue
+                selfInject:self
+                     block:^(ADJActivityHandler * selfI) {
+                         [selfI launchThirdPartySharingResponseTasksI:selfI
+                                          thirdPartySharingResponseData:thirdPartySharingResponseData];
                      }];
 }
 
@@ -404,39 +591,45 @@ const BOOL kSkanRegisterLockWindow = NO;
 }
 
 - (void)processDeeplink:(ADJDeeplink *)deeplink withClickTime:(NSDate *)clickTime {
+    ADJDeeplink *deeplinkSnapshot = [deeplink copy];
+    NSDate *clickTimeSnapshot = [clickTime copy];
     [self.firstSessionDelayManager processApiAction:@"process deeplink"
                                         isPreLaunch:NO
                                           withBlock:^(ADJActivityHandler * selfI) {
-        [selfI processDeeplinkI:selfI deeplink:deeplink clickTime:clickTime];
+        [selfI processDeeplinkI:selfI deeplink:deeplinkSnapshot clickTime:clickTimeSnapshot];
     }];
 }
 
 - (void)processAndResolveDeeplink:(ADJDeeplink * _Nullable)deeplink
                         clickTime:(NSDate * _Nullable)clickTime
             withCompletionHandler:(ADJResolvedDeeplinkBlock _Nullable)completion {
+    ADJDeeplink *deeplinkSnapshot = [deeplink copy];
+    NSDate *clickTimeSnapshot = [clickTime copy];
     [self.firstSessionDelayManager processApiAction:@"process and resolve deeplink"
                                         isPreLaunch:NO
                                           withBlock:^(ADJActivityHandler * selfI) {
         selfI.cachedDeeplinkResolutionCallback = completion;
         [selfI processDeeplinkI:selfI
-                       deeplink:deeplink
-                      clickTime:clickTime];
+                       deeplink:deeplinkSnapshot
+                      clickTime:clickTimeSnapshot];
     }];
 }
 
 - (void)setPushTokenData:(NSData *)pushTokenData {
+    NSData *pushTokenDataSnapshot = [pushTokenData copy];
     [self.firstSessionDelayManager processApiAction:@"set push token"
                                         isPreLaunch:NO
                                           withBlock:^(ADJActivityHandler * selfI) {
-        [selfI setPushTokenI:selfI pushTokenData:pushTokenData];
+        [selfI setPushTokenI:selfI pushTokenData:pushTokenDataSnapshot];
     }];
 }
 
 - (void)setPushTokenString:(NSString *)pushTokenString {
+    NSString *pushTokenStringSnapshot = [pushTokenString copy];
     [self.firstSessionDelayManager processApiAction:@"set push token"
                                         isPreLaunch:NO
                                           withBlock:^(ADJActivityHandler * selfI) {
-        [selfI setPushTokenI:selfI pushTokenString:pushTokenString];
+        [selfI setPushTokenI:selfI pushTokenString:pushTokenStringSnapshot];
     }];
 }
 
@@ -456,68 +649,46 @@ const BOOL kSkanRegisterLockWindow = NO;
                      }];
 }
 
-- (void)setAdServicesAttributionToken:(NSString *)token
-                                error:(NSError *)error {
-    if (![ADJUtil isNull:error]) {
-        [self.logger warn:@"Unable to read AdServices details"];
-        
-        // 3 == platform not supported
-        if (error.code != 3 && self.adServicesRetriesLeft > 0) {
-            self.adServicesRetriesLeft = self.adServicesRetriesLeft - 1;
-            // retry after 5 seconds
-            dispatch_time_t retryTime = dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC);
-            dispatch_after(retryTime, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-                [self checkForAdServicesAttributionI:self];
-            });
-        } else {
-            [self sendAdServicesClickPackage:self
-                                      token:nil
-                            errorCodeNumber:[NSNumber numberWithInteger:error.code]];
-        }
-    } else {
-        [self sendAdServicesClickPackage:self
-                                  token:token
-                        errorCodeNumber:nil];
-    }
+
+- (void)forceRecheckAdServicesAttribution {
+    [self.adServicesManager forceRecheckAdServicesAttribution];
 }
 
-- (void)sendAdServicesClickPackage:(ADJActivityHandler *)selfI
-                             token:(NSString *)token
-                   errorCodeNumber:(NSNumber *)errorCodeNumber
- {
-     if (![selfI isEnabledI:selfI]) {
-         return;
-     }
+- (void)sendAdServicesClickPackageI:(ADJActivityHandler *)selfI
+                              token:(NSString *)token
+                    errorCodeNumber:(NSNumber *)errorCodeNumber {
 
-     if (ADJAdjustFactory.adServicesFrameworkEnabled == NO) {
-         [self.logger verbose:@"Sending AdServices attribution to server suppressed."];
-         return;
-     }
+    if (![selfI isEnabledI:selfI]) {
+        return;
+    }
 
-     double now = [NSDate.date timeIntervalSince1970];
-     if (selfI.activityState != nil) {
-         [ADJUtil launchSynchronisedWithObject:[ADJActivityState class]
-                                         block:^{
-             double lastInterval = now - selfI.activityState.lastActivity;
-             selfI.activityState.lastInterval = lastInterval;
-         }];
-     }
-     ADJPackageBuilder *clickBuilder = [[ADJPackageBuilder alloc]
-                                        initWithPackageParams:selfI.packageParams
-                                        activityState:selfI.activityState
-                                        config:selfI.adjustConfig
-                                        globalParameters:selfI.globalParameters
-                                        trackingStatusManager:selfI.trackingStatusManager
-                                        firstSessionDelayManager:selfI.firstSessionDelayManager
-                                        createdAt:now
-                                        odmEnabled:selfI.isOdmEnabled];
-     clickBuilder.internalState = selfI.internalState;
+    if (ADJAdjustFactory.adServicesFrameworkEnabled == NO) {
+        [self.logger verbose:@"Sending AdServices attribution to server suppressed."];
+        return;
+    }
 
-     ADJActivityPackage *clickPackage =
-        [clickBuilder buildClickPackage:ADJClickSourceAdServices
-                                  token:token
-                        errorCodeNumber:errorCodeNumber];
-     [selfI.sdkClickHandler sendSdkClick:clickPackage];
+    double now = [NSDate.date timeIntervalSince1970];
+    if (selfI.activityState != nil) {
+        double lastInterval = now - selfI.activityState.lastActivity;
+        selfI.activityState.lastInterval = lastInterval;
+    }
+    ADJPackageBuilder *clickBuilder =
+    [[ADJPackageBuilder alloc] initWithPackageParams:selfI.packageParams
+                                       activityState:selfI.activityState
+                                              config:selfI.adjustConfig
+                                    globalParameters:selfI.globalParameters
+                               trackingStatusManager:selfI.trackingStatusManager
+                            firstSessionDelayManager:selfI.firstSessionDelayManager
+                                           createdAt:now
+                                          odmEnabled:selfI.isOdmEnabled
+                    remoteTriggerCallbackImplemented:[selfI.adjustDelegate respondsToSelector:@selector(adjustRemoteTriggerReceived:)]];
+    clickBuilder.internalState = selfI.internalState;
+
+    ADJActivityPackage *clickPackage =
+    [clickBuilder buildClickPackage:ADJClickSourceAdServices
+                              token:token
+                    errorCodeNumber:errorCodeNumber];
+    [selfI.sdkClickHandler sendSdkClick:clickPackage];
 }
 
 - (void)sendGoogleOdmInfo:(NSString *)odmInfo
@@ -566,35 +737,41 @@ const BOOL kSkanRegisterLockWindow = NO;
 
 - (void)addGlobalCallbackParameter:(NSString *)param
                             forKey:(NSString *)key {
+    NSString *paramSnapshot = [param copy];
+    NSString *keySnapshot = [key copy];
     [self.firstSessionDelayManager processApiAction:@"add global callback parameter"
                                         isPreLaunch:YES
                                           withBlock:^(ADJActivityHandler * selfI) {
-        [selfI addGlobalCallbackParameterI:selfI param:param forKey:key];
+        [selfI addGlobalCallbackParameterI:selfI param:paramSnapshot forKey:keySnapshot];
     }];
 }
 
 - (void)addGlobalPartnerParameter:(NSString *)param
                            forKey:(NSString *)key {
+    NSString *paramSnapshot = [param copy];
+    NSString *keySnapshot = [key copy];
     [self.firstSessionDelayManager processApiAction:@"add global partner parameter"
                                         isPreLaunch:YES
                                           withBlock:^(ADJActivityHandler * selfI) {
-        [selfI addGlobalPartnerParameterI:selfI param:param forKey:key];
+        [selfI addGlobalPartnerParameterI:selfI param:paramSnapshot forKey:keySnapshot];
     }];
 }
 
 - (void)removeGlobalCallbackParameterForKey:(NSString *)key {
+    NSString *keySnapshot = [key copy];
     [self.firstSessionDelayManager processApiAction:@"remove global callback parameter"
                                         isPreLaunch:YES
                                           withBlock:^(ADJActivityHandler * selfI) {
-        [selfI removeGlobalCallbackParameterI:selfI forKey:key];
+        [selfI removeGlobalCallbackParameterI:selfI forKey:keySnapshot];
     }];
 }
 
 - (void)removeGlobalPartnerParameterForKey:(NSString *)key {
+    NSString *keySnapshot = [key copy];
     [self.firstSessionDelayManager processApiAction:@"remove global partner parameter"
                                         isPreLaunch:YES
                                           withBlock:^(ADJActivityHandler * selfI) {
-        [selfI removeGlobalPartnerParameterI:selfI forKey:key];
+        [selfI removeGlobalPartnerParameterI:selfI forKey:keySnapshot];
     }];
 }
 
@@ -614,19 +791,44 @@ const BOOL kSkanRegisterLockWindow = NO;
     }];
 }
 
+- (void)setExternalUserId:(NSString *)externalUserId {
+    if ([self.firstSessionDelayManager isDelayActive]) {
+        return;
+    }
+    NSString *externalUserIdSnapshot = [externalUserId copy];
+    [self.firstSessionDelayManager processApiAction:@"set external user id"
+                                        isPreLaunch:NO
+                                          withBlock:^(ADJActivityHandler * selfI) {
+        [selfI setExternalUserIdI:selfI externalUserId:externalUserIdSnapshot];
+    }];
+}
+
+- (void)removeExternalUserId {
+    if ([self.firstSessionDelayManager isDelayActive]) {
+        return;
+    }
+    [self.firstSessionDelayManager processApiAction:@"remove external user id"
+                                        isPreLaunch:NO
+                                          withBlock:^(ADJActivityHandler * selfI) {
+        [selfI removeExternalUserIdI:selfI];
+    }];
+}
+
 - (void)trackAppStoreSubscription:(ADJAppStoreSubscription *)subscription {
+    ADJAppStoreSubscription *subscriptionSnapshot = [subscription copy];
     [self.firstSessionDelayManager processApiAction:@"track app store subscription"
                                         isPreLaunch:NO
                                           withBlock:^(ADJActivityHandler * selfI) {
-        [selfI trackAppStoreSubscriptionI:selfI subscription:subscription];
+        [selfI trackAppStoreSubscriptionI:selfI subscription:subscriptionSnapshot];
     }];
 }
 
 - (void)trackThirdPartySharing:(nonnull ADJThirdPartySharing *)thirdPartySharing {
+    ADJThirdPartySharing *thirdPartySharingSnapshot = [thirdPartySharing copy];
     [self.firstSessionDelayManager processApiAction:@"track third party sharing"
                                         isPreLaunch:YES
                                           withBlock:^(ADJActivityHandler * selfI) {
-        [selfI tryTrackThirdPartySharingI:thirdPartySharing];
+        [selfI tryTrackThirdPartySharingI:thirdPartySharingSnapshot];
     }];
 }
 
@@ -639,54 +841,136 @@ const BOOL kSkanRegisterLockWindow = NO;
 }
 
 - (void)trackAdRevenue:(ADJAdRevenue *)adRevenue {
+    ADJAdRevenue *adRevenueSnapshot = [adRevenue copy];
     [self.firstSessionDelayManager processApiAction:@"track ad revenue"
                                         isPreLaunch:NO
                                           withBlock:^(ADJActivityHandler * selfI) {
-        [selfI trackAdRevenueI:selfI adRevenue:adRevenue];
+        [selfI trackAdRevenueI:selfI adRevenue:adRevenueSnapshot];
     }];
 }
 
 - (void)verifyAppStorePurchase:(nonnull ADJAppStorePurchase *)purchase
          withCompletionHandler:(nonnull ADJVerificationResultBlock)completion {
+    ADJAppStorePurchase *purchaseSnapshot = [purchase copy];
     [self.firstSessionDelayManager processApiAction:@"verify app store purchase"
                                         isPreLaunch:NO
                                           withBlock:^(ADJActivityHandler * selfI) {
-        [selfI verifyAppStorePurchaseI:selfI purchase:purchase withCompletionHandler:completion];
+        [selfI verifyAppStorePurchaseI:selfI purchase:purchaseSnapshot withCompletionHandler:completion];
     }];
 }
 
 - (void)attributionWithCompletionHandler:(nonnull ADJAttributionGetterBlock)completion {
-    __block ADJAttribution *_Nullable localAttribution = self.attribution;
-
-    if (localAttribution == nil) {
-        if (self.savedPreLaunch.cachedAttributionReadCallbacksArray == nil) {
-            self.savedPreLaunch.cachedAttributionReadCallbacksArray = [NSMutableArray array];
+    [ADJUtil launchInQueue:self.internalQueue
+                selfInject:self
+                     block:^(ADJActivityHandler * selfI) {
+        if (selfI.attribution != nil) {
+            ADJAttribution *attributionSnapshot = [selfI.attribution copy];
+            [ADJUtil launchInMainThread:^{
+                completion(attributionSnapshot);
+            }];
+        } else {
+            // we don't have to sync the access to this array - once ActivityHandler is created, this array
+            // is accessed from the internal queue only.
+            [selfI.savedPreLaunch.cachedAttributionReadCallbacksArray addObject:completion];
         }
-        [self.savedPreLaunch.cachedAttributionReadCallbacksArray addObject:completion];
-        return;
-    }
+    }];
+}
 
-    __block ADJAttributionGetterBlock localAttributionCallback = completion;
-    [ADJUtil launchInMainThread:^{
-        localAttributionCallback(localAttribution);
+- (void)attributionWithTimeoutCallback:(nonnull ADJTimeoutCallback *)timeoutCallback {
+    [ADJUtil launchInQueue:self.internalQueue
+                selfInject:self
+                     block:^(ADJActivityHandler * selfI) {
+        if (selfI.attribution != nil) {
+            ADJAttribution *attributionSnapshot = [selfI.attribution copy];
+            [ADJUtil launchInMainThread:^{
+                // calling cllback block (client's completion handler) immediately.
+                // attributionCallback should be nonnull here.
+                timeoutCallback.attributionCallback(attributionSnapshot);
+                timeoutCallback.attributionCallback = nil;
+                timeoutCallback.timeoutBlock = nil;
+            }];
+        } else {
+            // we should sync the addObject call below, because this array is accessed and altered
+            // from ActivityHandler's internal queue and from the main queue (where timeout block is scheduled to run).
+            @synchronized (selfI.savedPreLaunch.cachedAttributionTimeoutCallbacksArray) {
+                [selfI.savedPreLaunch.cachedAttributionTimeoutCallbacksArray addObject:timeoutCallback];
+            }
+            // dispatch callback's timeout block
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeoutCallback.timeoutMs * NSEC_PER_MSEC)),
+                           dispatch_get_main_queue(),
+                           timeoutCallback.timeoutBlock);
+        }
     }];
 }
 
 - (void)adidWithCompletionHandler:(nonnull ADJAdidGetterBlock)completion {
-    __block NSString *_Nullable localAdid = self.activityState == nil ? nil : self.activityState.adid;
-
-    if (localAdid == nil) {
-        if (self.savedPreLaunch.cachedAdidReadCallbacksArray == nil) {
-            self.savedPreLaunch.cachedAdidReadCallbacksArray = [NSMutableArray array];
+    [ADJUtil launchInQueue:self.internalQueue
+                selfInject:self
+                     block:^(ADJActivityHandler * selfI) {
+        NSString *adid = (selfI.activityState == nil) ? nil : selfI.activityState.adid;
+        if (adid != nil) {
+            [ADJUtil launchInMainThread:^{
+                completion(adid);
+            }];
+        } else {
+            // we don't have to sync the access to this array - once ActivityHandler is created, this array
+            // is accessed from the internal queue only.
+            [selfI.savedPreLaunch.cachedAdidReadCallbacksArray addObject:completion];
         }
+    }];
+}
 
-        [self.savedPreLaunch.cachedAdidReadCallbacksArray addObject:completion];
-        return;
-    }
+- (void)adidWithTimeoutCallback:(nonnull ADJTimeoutCallback *)timeoutCallback {
+    [ADJUtil launchInQueue:self.internalQueue
+                selfInject:self
+                     block:^(ADJActivityHandler * selfI) {
+        NSString *localAdid = (selfI.activityState == nil) ? nil : selfI.activityState.adid;
+        if (localAdid != nil) {
+            [ADJUtil launchInMainThread:^{
+                // calling cllback block (client's completion handler) immediately.
+                // adidCallback should be nonnull here.
+                timeoutCallback.adidCallback(localAdid);
+                timeoutCallback.adidCallback = nil;
+                timeoutCallback.timeoutBlock = nil;
+            }];
+        } else {
+            // we should sync the addObject call below, because this array is accessed and altered
+            // from ActivityHandler's internal queue and from the main queue (where timeout block is scheduled to run).
+            @synchronized (selfI.savedPreLaunch.cachedAdidTimeoutCallbacksArray) {
+                [selfI.savedPreLaunch.cachedAdidTimeoutCallbacksArray addObject:timeoutCallback];
+            }
+            // dispatch callback's timeout block
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeoutCallback.timeoutMs * NSEC_PER_MSEC)),
+                           dispatch_get_main_queue(),
+                           timeoutCallback.timeoutBlock);
+        }
+    }];
+}
 
-    __block ADJAdidGetterBlock localAdidCallback = completion;
-    [ADJUtil launchInMainThread:^{
-        localAdidCallback(localAdid);
+- (void)thirdPartySharingWithTimeoutCallback:(nonnull ADJTimeoutCallback *)timeoutCallback {
+    [ADJUtil launchInQueue:self.internalQueue
+                selfInject:self
+                     block:^(ADJActivityHandler * selfI) {
+        if (selfI.thirdPartySharingResult != nil) {
+            ADJThirdPartySharingResult *thirdPartySharingResultSnapshot = [selfI.thirdPartySharingResult copy];
+            [ADJUtil launchInMainThread:^{
+                // calling cllback block (client's completion handler) immediately.
+                // thirdPartySharingCallback should be nonnull here.
+                timeoutCallback.thirdPartySharingCallback(thirdPartySharingResultSnapshot);
+                timeoutCallback.thirdPartySharingCallback = nil;
+                timeoutCallback.timeoutBlock = nil;
+            }];
+        } else {
+            // we should sync the addObject call below, because this array is accessed and altered
+            // from ActivityHandler's internal queue and from the main queue (where timeout block is scheduled to run).
+            @synchronized (selfI.savedPreLaunch.cachedThirdPartySharingTimeoutCallbacksArray) {
+                [selfI.savedPreLaunch.cachedThirdPartySharingTimeoutCallbacksArray addObject:timeoutCallback];
+            }
+            // dispatch callback's timeout block
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeoutCallback.timeoutMs * NSEC_PER_MSEC)),
+                           dispatch_get_main_queue(),
+                           timeoutCallback.timeoutBlock);
+        }
     }];
 }
 
@@ -695,15 +979,16 @@ const BOOL kSkanRegisterLockWindow = NO;
 }
 
 - (void)setExternalDeviceIdInDelay:(nullable NSString *)externalDeviceId {
-    [self.firstSessionDelayManager setExternalDeviceIdInDelay:externalDeviceId];
+    [self.firstSessionDelayManager setExternalDeviceIdInDelay:[externalDeviceId copy]];
 }
 
 - (void)verifyAndTrackAppStorePurchase:(nonnull ADJEvent *)event
                  withCompletionHandler:(nonnull ADJVerificationResultBlock)completion {
+    ADJEvent *eventSnapshot = [event copy];
     [self.firstSessionDelayManager processApiAction:@"verify and track app store purchase"
                                         isPreLaunch:NO
                                           withBlock:^(ADJActivityHandler * selfI) {
-        [selfI verifyAndTrackAppStorePurchaseI:selfI event:event withCompletionHandler:completion];
+        [selfI verifyAndTrackAppStorePurchaseI:selfI event:eventSnapshot withCompletionHandler:completion];
     }];
 }
 
@@ -763,6 +1048,7 @@ const BOOL kSkanRegisterLockWindow = NO;
     }
     [self teardownActivityStateS];
     [self teardownAttributionS];
+    [self teardownEventsMetadataS];
     [self teardownAllGlobalParametersS];
 
     [ADJUtil teardown];
@@ -784,6 +1070,7 @@ const BOOL kSkanRegisterLockWindow = NO;
 + (void)deleteState {
     [ADJActivityHandler deleteActivityState];
     [ADJActivityHandler deleteAttribution];
+    [ADJActivityHandler deleteEventsMetadata];
     [ADJActivityHandler deleteGlobalCallbackParameters];
     [ADJActivityHandler deleteGlobalPartnerParameters];
     [ADJUserDefaults clearAdjustStuff];
@@ -795,6 +1082,10 @@ const BOOL kSkanRegisterLockWindow = NO;
 
 + (void)deleteAttribution {
     [ADJUtil deleteFileWithName:kAttributionFilename];
+}
+
++ (void)deleteEventsMetadata {
+    [ADJUtil deleteFileWithName:kEventMetadataFilename];
 }
 
 + (void)deleteGlobalCallbackParameters {
@@ -817,7 +1108,10 @@ const BOOL kSkanRegisterLockWindow = NO;
     kForegroundTimerInterval = ADJAdjustFactory.timerInterval;
     kBackgroundTimerInterval = ADJAdjustFactory.timerInterval;
 
-    selfI.packageParams = [ADJPackageParams packageParamsWithSdkPrefix:selfI.adjustConfig.sdkPrefix];
+    BOOL canReadFbId = selfI.adjustConfig.isFbIdReadingEnabled
+        && !selfI.adjustConfig.isCoppaComplianceEnabled;
+    selfI.packageParams = [ADJPackageParams packageParamsWithSdkPrefix:selfI.adjustConfig.sdkPrefix
+                                                    fbIdReadingEnabled:canReadFbId];
 
     // read files that are accessed only in Internal sections
     selfI.globalParameters = [[ADJGlobalParameters alloc] init];
@@ -864,7 +1158,7 @@ const BOOL kSkanRegisterLockWindow = NO;
 
     ADJUrlStrategy *packageHandlerUrlStrategy =
     [[ADJUrlStrategy alloc] initWithUrlStrategyDomains:selfI.adjustConfig.urlStrategyDomains
-                                             extraPath:self.savedPreLaunch.extraPath
+                                             extraPath:selfI.savedPreLaunch.extraPath
                                          useSubdomains:selfI.adjustConfig.useSubdomains];
 
     selfI.packageHandler = [[ADJPackageHandler alloc]
@@ -874,7 +1168,7 @@ const BOOL kSkanRegisterLockWindow = NO;
 
     ADJUrlStrategy *attributionHandlerUrlStrategy =
     [[ADJUrlStrategy alloc] initWithUrlStrategyDomains:selfI.adjustConfig.urlStrategyDomains
-                                             extraPath:self.savedPreLaunch.extraPath
+                                             extraPath:selfI.savedPreLaunch.extraPath
                                          useSubdomains:selfI.adjustConfig.useSubdomains];
 
     selfI.attributionHandler = [[ADJAttributionHandler alloc]
@@ -884,7 +1178,7 @@ const BOOL kSkanRegisterLockWindow = NO;
 
     ADJUrlStrategy *sdkClickHandlerUrlStrategy =
     [[ADJUrlStrategy alloc] initWithUrlStrategyDomains:selfI.adjustConfig.urlStrategyDomains
-                                             extraPath:self.savedPreLaunch.extraPath
+                                             extraPath:selfI.savedPreLaunch.extraPath
                                          useSubdomains:selfI.adjustConfig.useSubdomains];
 
     selfI.sdkClickHandler = [[ADJSdkClickHandler alloc]
@@ -901,10 +1195,7 @@ const BOOL kSkanRegisterLockWindow = NO;
     if (selfI.internalState.waitingForAttStatus) {
         selfI.internalState.updatePackagesAttData = YES;
         if (selfI.activityState != nil) {
-            [ADJUtil launchSynchronisedWithObject:[ADJActivityState class]
-                                            block:^{
-                selfI.activityState.updatePackagesAttData = YES;
-            }];
+            selfI.activityState.updatePackagesAttData = YES;
             [selfI writeActivityStateI:selfI];
         }
     } else {
@@ -915,15 +1206,15 @@ const BOOL kSkanRegisterLockWindow = NO;
     }
 
     [selfI checkLinkMeI:selfI];
-    [selfI fetchAndProcessGoogleOdmInfoI:selfI];
 
     [selfI.trackingStatusManager updateAndTrackAttStatus];
 
     [selfI preLaunchActionsI:selfI
-       preLaunchActionsArray:self.savedPreLaunch.preLaunchActionsArray];
+       preLaunchActionsArray:selfI.savedPreLaunch.preLaunchActionsArray];
 
-    [selfI processCachedAttributionReadCallback];
-    [selfI processCachedAdidReadCallback];
+    [selfI processCachedAttributionReadCallbackI:selfI];
+    [selfI processCachedAdidReadCallbackI:selfI];
+    [selfI processCachedThirdPartySharingReadCallbackI:selfI];
 
     if (!isInactive) {
         [selfI.logger debug:@"Start sdk, since the app is already in the foreground"];
@@ -968,6 +1259,8 @@ const BOOL kSkanRegisterLockWindow = NO;
 
     [selfI processSessionI:selfI];
 
+    [selfI fetchAndProcessGoogleOdmInfoI:selfI];
+
     [selfI checkAttributionStateI:selfI];
 
     [selfI processCachedDeeplinkI:selfI];
@@ -983,10 +1276,7 @@ const BOOL kSkanRegisterLockWindow = NO;
         NSData *pushTokenData = [ADJUserDefaults getPushTokenData];
         NSString *pushTokenDataAsString = [ADJUtil pushTokenDataAsString:pushTokenData];
         NSString *pushTokenString = [ADJUserDefaults getPushTokenString];
-        [ADJUtil launchSynchronisedWithObject:[ADJActivityState class]
-                                        block:^{
-            selfI.activityState.pushToken = pushTokenDataAsString != nil ? pushTokenDataAsString : pushTokenString;
-        }];
+        selfI.activityState.pushToken = pushTokenDataAsString != nil ? pushTokenDataAsString : pushTokenString;
 
         // track the first session package only if it's enabled
         if ([selfI.internalState isEnabled]) {
@@ -998,24 +1288,18 @@ const BOOL kSkanRegisterLockWindow = NO;
 
                 [selfI processPreLaunchArraysI:selfI];
 
-                [ADJUtil launchSynchronisedWithObject:[ADJActivityState class]
-                                                block:^{
-                    selfI.activityState.sessionCount = 1; // this is the first session
-                }];
+                selfI.activityState.sessionCount = 1; // this is the first session
 
                 [selfI transferSessionPackageI:selfI now:now];
             }
         }
 
-        [ADJUtil launchSynchronisedWithObject:[ADJActivityState class]
-                                        block:^{
-            [selfI.activityState resetSessionAttributes:now];
-            selfI.activityState.enabled = [selfI.internalState isEnabled];
-            selfI.activityState.updatePackagesAttData = [selfI.internalState itHasToUpdatePackagesAttData];
-        }];
+        [selfI.activityState resetSessionAttributes:now];
+        selfI.activityState.enabled = [selfI.internalState isEnabled];
+        selfI.activityState.updatePackagesAttData = [selfI.internalState itHasToUpdatePackagesAttData];
 
         if (selfI.adjustConfig.isAdServicesEnabled == YES) {
-            [selfI checkForAdServicesAttributionI:selfI];
+            [selfI.adServicesManager checkForAdServicesAttribution];
         }
 
         [selfI writeActivityStateI:selfI];
@@ -1029,10 +1313,7 @@ const BOOL kSkanRegisterLockWindow = NO;
     double lastInterval = now - selfI.activityState.lastActivity;
     if (lastInterval < 0) {
         [selfI.logger error:@"Time travel!"];
-        [ADJUtil launchSynchronisedWithObject:[ADJActivityState class]
-                                        block:^{
-            selfI.activityState.lastActivity = now;
-        }];
+        selfI.activityState.lastActivity = now;
         [selfI writeActivityStateI:selfI];
         return;
     }
@@ -1045,12 +1326,9 @@ const BOOL kSkanRegisterLockWindow = NO;
 
     // new subsession
     if (lastInterval > kSubSessionInterval) {
-        [ADJUtil launchSynchronisedWithObject:[ADJActivityState class]
-                                        block:^{
-            selfI.activityState.subsessionCount++;
-            selfI.activityState.sessionLength += lastInterval;
-            selfI.activityState.lastActivity = now;
-        }];
+        selfI.activityState.subsessionCount++;
+        selfI.activityState.sessionLength += lastInterval;
+        selfI.activityState.lastActivity = now;
         [selfI.logger verbose:@"Started subsession %d of session %d",
          selfI.activityState.subsessionCount,
          selfI.activityState.sessionCount];
@@ -1066,33 +1344,28 @@ const BOOL kSkanRegisterLockWindow = NO;
         return;
     }
 
-    [selfI checkForAdServicesAttributionI:selfI];
+    [selfI.adServicesManager checkForAdServicesAttribution];
 
     double lastInterval = now - selfI.activityState.lastActivity;
-    [ADJUtil launchSynchronisedWithObject:[ADJActivityState class]
-                                    block:^{
-        selfI.activityState.sessionCount++;
-        selfI.activityState.lastInterval = lastInterval;
-    }];
+    selfI.activityState.sessionCount++;
+    selfI.activityState.lastInterval = lastInterval;
     [selfI transferSessionPackageI:selfI now:now];
-    [ADJUtil launchSynchronisedWithObject:[ADJActivityState class]
-                                    block:^{
-        [selfI.activityState resetSessionAttributes:now];
-    }];
+    [selfI.activityState resetSessionAttributes:now];
     [selfI writeActivityStateI:selfI];
 }
 
 - (void)transferSessionPackageI:(ADJActivityHandler *)selfI
                             now:(double)now {
-    ADJPackageBuilder *sessionBuilder = [[ADJPackageBuilder alloc]
-                                         initWithPackageParams:selfI.packageParams
-                                         activityState:selfI.activityState
-                                         config:selfI.adjustConfig
-                                         globalParameters:selfI.globalParameters
-                                         trackingStatusManager:selfI.trackingStatusManager
-                                         firstSessionDelayManager:selfI.firstSessionDelayManager
-                                         createdAt:now
-                                         odmEnabled:selfI.isOdmEnabled];
+    ADJPackageBuilder *sessionBuilder =
+    [[ADJPackageBuilder alloc] initWithPackageParams:selfI.packageParams
+                                       activityState:selfI.activityState
+                                              config:selfI.adjustConfig
+                                    globalParameters:selfI.globalParameters
+                               trackingStatusManager:selfI.trackingStatusManager
+                            firstSessionDelayManager:selfI.firstSessionDelayManager
+                                           createdAt:now
+                                          odmEnabled:selfI.isOdmEnabled
+                    remoteTriggerCallbackImplemented:[selfI.adjustDelegate respondsToSelector:@selector(adjustRemoteTriggerReceived:)]];
     sessionBuilder.internalState = selfI.internalState;
     ADJActivityPackage *sessionPackage = [sessionBuilder buildSessionPackage];
     [selfI.packageHandler addPackage:sessionPackage];
@@ -1121,15 +1394,16 @@ const BOOL kSkanRegisterLockWindow = NO;
 - (void)trackAttStatusUpdateI:(ADJActivityHandler *)selfI {
     double now = [NSDate.date timeIntervalSince1970];
 
-    ADJPackageBuilder *infoBuilder = [[ADJPackageBuilder alloc]
-                                      initWithPackageParams:selfI.packageParams
-                                      activityState:selfI.activityState
-                                      config:selfI.adjustConfig
-                                      globalParameters:selfI.globalParameters
-                                      trackingStatusManager:selfI.trackingStatusManager
-                                      firstSessionDelayManager:selfI.firstSessionDelayManager
-                                      createdAt:now
-                                      odmEnabled:selfI.isOdmEnabled];
+    ADJPackageBuilder *infoBuilder =
+    [[ADJPackageBuilder alloc] initWithPackageParams:selfI.packageParams
+                                       activityState:selfI.activityState
+                                              config:selfI.adjustConfig
+                                    globalParameters:selfI.globalParameters
+                               trackingStatusManager:selfI.trackingStatusManager
+                            firstSessionDelayManager:selfI.firstSessionDelayManager
+                                           createdAt:now
+                                          odmEnabled:selfI.isOdmEnabled
+                    remoteTriggerCallbackImplemented:[selfI.adjustDelegate respondsToSelector:@selector(adjustRemoteTriggerReceived:)]];
     infoBuilder.internalState = selfI.internalState;
 
     ADJActivityPackage *infoPackage = [infoBuilder buildInfoPackage:@"att"];
@@ -1183,24 +1457,24 @@ const BOOL kSkanRegisterLockWindow = NO;
 
     double now = [NSDate.date timeIntervalSince1970];
 
-    [ADJUtil launchSynchronisedWithObject:[ADJActivityState class]
-                                    block:^{
-        selfI.activityState.eventCount++;
-    }];
+    selfI.activityState.eventCount++;
     [selfI updateActivityStateI:selfI now:now];
 
+    NSUInteger eventSequence = [selfI.eventsMetadata incrementedSequenceForEventToken:event.eventToken];
     // create and populate event package
-    ADJPackageBuilder *eventBuilder = [[ADJPackageBuilder alloc]
-                                       initWithPackageParams:selfI.packageParams
+    ADJPackageBuilder *eventBuilder =
+    [[ADJPackageBuilder alloc] initWithPackageParams:selfI.packageParams
                                        activityState:selfI.activityState
-                                       config:selfI.adjustConfig
-                                       globalParameters:selfI.globalParameters
-                                       trackingStatusManager:selfI.trackingStatusManager
-                                       firstSessionDelayManager:selfI.firstSessionDelayManager
-                                       createdAt:now
-                                       odmEnabled:selfI.isOdmEnabled];
+                                              config:selfI.adjustConfig
+                                    globalParameters:selfI.globalParameters
+                               trackingStatusManager:selfI.trackingStatusManager
+                            firstSessionDelayManager:selfI.firstSessionDelayManager
+                                           createdAt:now
+                                          odmEnabled:selfI.isOdmEnabled
+                    remoteTriggerCallbackImplemented:[selfI.adjustDelegate respondsToSelector:@selector(adjustRemoteTriggerReceived:)]];
     eventBuilder.internalState = selfI.internalState;
-    ADJActivityPackage *eventPackage = [eventBuilder buildEventPackage:event];
+    ADJActivityPackage *eventPackage = [eventBuilder buildEventPackage:event
+                                                     withEventSequence:eventSequence];
     [selfI.packageHandler addPackage:eventPackage];
     [selfI.packageHandler sendFirstPackage];
 
@@ -1210,6 +1484,7 @@ const BOOL kSkanRegisterLockWindow = NO;
     }
 
     [selfI writeActivityStateI:selfI];
+    [selfI writeEventsMetadataI:selfI];
 }
 
 - (void)trackAppStoreSubscriptionI:(ADJActivityHandler *)selfI
@@ -1227,15 +1502,16 @@ const BOOL kSkanRegisterLockWindow = NO;
     double now = [NSDate.date timeIntervalSince1970];
 
     // Create and submit ad revenue package.
-    ADJPackageBuilder *subscriptionBuilder = [[ADJPackageBuilder alloc]
-                                              initWithPackageParams:selfI.packageParams
-                                              activityState:selfI.activityState
+    ADJPackageBuilder *subscriptionBuilder =
+    [[ADJPackageBuilder alloc] initWithPackageParams:selfI.packageParams
+                                       activityState:selfI.activityState
                                               config:selfI.adjustConfig
-                                              globalParameters:selfI.globalParameters
-                                              trackingStatusManager:selfI.trackingStatusManager
-                                              firstSessionDelayManager:selfI.firstSessionDelayManager
-                                              createdAt:now
-                                              odmEnabled:selfI.isOdmEnabled];
+                                    globalParameters:selfI.globalParameters
+                               trackingStatusManager:selfI.trackingStatusManager
+                            firstSessionDelayManager:selfI.firstSessionDelayManager
+                                           createdAt:now
+                                          odmEnabled:selfI.isOdmEnabled
+                    remoteTriggerCallbackImplemented:[selfI.adjustDelegate respondsToSelector:@selector(adjustRemoteTriggerReceived:)]];
     subscriptionBuilder.internalState = selfI.internalState;
 
     ADJActivityPackage *subscriptionPackage = [subscriptionBuilder buildSubscriptionPackage:subscription];
@@ -1260,15 +1536,16 @@ const BOOL kSkanRegisterLockWindow = NO;
     double now = [NSDate.date timeIntervalSince1970];
 
     // build package
-    ADJPackageBuilder *tpsBuilder = [[ADJPackageBuilder alloc]
-                                     initWithPackageParams:self.packageParams
-                                     activityState:self.activityState
-                                     config:self.adjustConfig
-                                     globalParameters:self.globalParameters
-                                     trackingStatusManager:self.trackingStatusManager
-                                     firstSessionDelayManager:self.firstSessionDelayManager
-                                     createdAt:now
-                                     odmEnabled:self.isOdmEnabled];
+    ADJPackageBuilder *tpsBuilder =
+    [[ADJPackageBuilder alloc] initWithPackageParams:self.packageParams
+                                       activityState:self.activityState
+                                              config:self.adjustConfig
+                                    globalParameters:self.globalParameters
+                               trackingStatusManager:self.trackingStatusManager
+                            firstSessionDelayManager:self.firstSessionDelayManager
+                                           createdAt:now
+                                          odmEnabled:self.isOdmEnabled
+                    remoteTriggerCallbackImplemented:[self.adjustDelegate respondsToSelector:@selector(adjustRemoteTriggerReceived:)]];
     tpsBuilder.internalState = self.internalState;
     ADJActivityPackage *dtpsPackage = [tpsBuilder buildThirdPartySharingPackage:thirdPartySharing];
 
@@ -1307,20 +1584,25 @@ const BOOL kSkanRegisterLockWindow = NO;
     double now = [NSDate.date timeIntervalSince1970];
 
     // build package
-    ADJPackageBuilder *mcBuilder = [[ADJPackageBuilder alloc]
-                                    initWithPackageParams:self.packageParams
-                                    activityState:self.activityState
-                                    config:self.adjustConfig
+    ADJPackageBuilder *mcBuilder =
+    [[ADJPackageBuilder alloc] initWithPackageParams:self.packageParams
+                                       activityState:self.activityState
+                                              config:self.adjustConfig
                                     globalParameters:self.globalParameters
-                                    trackingStatusManager:self.trackingStatusManager
-                                    firstSessionDelayManager:self.firstSessionDelayManager
-                                    createdAt:now
-                                    odmEnabled:self.isOdmEnabled];
+                               trackingStatusManager:self.trackingStatusManager
+                            firstSessionDelayManager:self.firstSessionDelayManager
+                                           createdAt:now
+                                          odmEnabled:self.isOdmEnabled
+                    remoteTriggerCallbackImplemented:[self.adjustDelegate respondsToSelector:@selector(adjustRemoteTriggerReceived:)]];
     mcBuilder.internalState = self.internalState;
     ADJActivityPackage *mcPackage = [mcBuilder buildMeasurementConsentPackage:enabled];
 
     [self.packageHandler addPackage:mcPackage];
     [self.packageHandler sendFirstPackage];
+}
+
+- (BOOL)isRemoteTriggerCallbackImplemented {
+    return [self.adjustDelegate respondsToSelector:@selector(adjustRemoteTriggerReceived:)];
 }
 
 -(BOOL)canTrackMeasurementConsent{
@@ -1355,14 +1637,16 @@ const BOOL kSkanRegisterLockWindow = NO;
     double now = [NSDate.date timeIntervalSince1970];
 
     // Create and submit ad revenue package.
-    ADJPackageBuilder *adRevenueBuilder = [[ADJPackageBuilder alloc] initWithPackageParams:selfI.packageParams
-                                                                             activityState:selfI.activityState
-                                                                                    config:selfI.adjustConfig
-                                                                          globalParameters:selfI.globalParameters
-                                                                     trackingStatusManager:selfI.trackingStatusManager
-                                                                  firstSessionDelayManager:selfI.firstSessionDelayManager
-                                                                                 createdAt:now
-                                                                                odmEnabled:selfI.isOdmEnabled];
+    ADJPackageBuilder *adRevenueBuilder =
+    [[ADJPackageBuilder alloc] initWithPackageParams:selfI.packageParams
+                                       activityState:selfI.activityState
+                                              config:selfI.adjustConfig
+                                    globalParameters:selfI.globalParameters
+                               trackingStatusManager:selfI.trackingStatusManager
+                            firstSessionDelayManager:selfI.firstSessionDelayManager
+                                           createdAt:now
+                                          odmEnabled:selfI.isOdmEnabled
+                    remoteTriggerCallbackImplemented:[selfI.adjustDelegate respondsToSelector:@selector(adjustRemoteTriggerReceived:)]];
     adRevenueBuilder.internalState = selfI.internalState;
 
     ADJActivityPackage *adRevenuePackage = [adRevenueBuilder buildAdRevenuePackage:adRevenue];
@@ -1401,13 +1685,10 @@ const BOOL kSkanRegisterLockWindow = NO;
     }
 
     double now = [NSDate.date timeIntervalSince1970];
-    [ADJUtil launchSynchronisedWithObject:[ADJActivityState class]
-                                    block:^{
-        double lastInterval = now - selfI.activityState.lastActivity;
-        selfI.activityState.lastInterval = lastInterval;
-    }];
+    double lastInterval = now - selfI.activityState.lastActivity;
+    selfI.activityState.lastInterval = lastInterval;
 
-    ADJPackageBuilder *purchaseVerificationBuilder = 
+    ADJPackageBuilder *purchaseVerificationBuilder =
     [[ADJPackageBuilder alloc] initWithPackageParams:selfI.packageParams
                                        activityState:selfI.activityState
                                               config:selfI.adjustConfig
@@ -1415,7 +1696,8 @@ const BOOL kSkanRegisterLockWindow = NO;
                                trackingStatusManager:selfI.trackingStatusManager
                             firstSessionDelayManager:selfI.firstSessionDelayManager
                                            createdAt:now
-                                          odmEnabled:selfI.isOdmEnabled];
+                                          odmEnabled:selfI.isOdmEnabled
+                    remoteTriggerCallbackImplemented:[selfI.adjustDelegate respondsToSelector:@selector(adjustRemoteTriggerReceived:)]];
     purchaseVerificationBuilder.internalState = selfI.internalState;
 
     ADJActivityPackage *purchaseVerificationPackage = 
@@ -1455,11 +1737,8 @@ const BOOL kSkanRegisterLockWindow = NO;
     }
 
     double now = [NSDate.date timeIntervalSince1970];
-    [ADJUtil launchSynchronisedWithObject:[ADJActivityState class]
-                                    block:^{
-        double lastInterval = now - selfI.activityState.lastActivity;
-        selfI.activityState.lastInterval = lastInterval;
-    }];
+    double lastInterval = now - selfI.activityState.lastActivity;
+    selfI.activityState.lastInterval = lastInterval;
     ADJPackageBuilder *purchaseVerificationBuilder =
     [[ADJPackageBuilder alloc] initWithPackageParams:selfI.packageParams
                                        activityState:selfI.activityState
@@ -1468,7 +1747,9 @@ const BOOL kSkanRegisterLockWindow = NO;
                                trackingStatusManager:selfI.trackingStatusManager
                             firstSessionDelayManager:selfI.firstSessionDelayManager
                                            createdAt:now
-                                          odmEnabled:selfI.isOdmEnabled];
+                                          odmEnabled:selfI.isOdmEnabled
+                    remoteTriggerCallbackImplemented:[selfI.adjustDelegate respondsToSelector:@selector(adjustRemoteTriggerReceived:)]];
+    purchaseVerificationBuilder.internalState = selfI.internalState;
 
     ADJActivityPackage *purchaseVerificationPackage =
     [purchaseVerificationBuilder buildPurchaseVerificationPackageWithEvent:event];
@@ -1584,6 +1865,9 @@ const BOOL kSkanRegisterLockWindow = NO;
                 attributionResponseData:(ADJAttributionResponseData *)attributionResponseData {
     [selfI checkConversionValue:attributionResponseData];
 
+    // process remote triggers from attribution responses
+    [selfI processRemoteTriggers:attributionResponseData];
+
     [selfI updateAdidI:selfI adid:attributionResponseData.adid];
 
     BOOL toLaunchAttributionDelegate = [selfI updateAttributionI:selfI
@@ -1603,6 +1887,41 @@ const BOOL kSkanRegisterLockWindow = NO;
 
 }
 
+- (void)launchThirdPartySharingResponseTasksI:(ADJActivityHandler *)selfI
+                thirdPartySharingResponseData:(ADJThirdPartySharingResponseData *)thirdPartySharingResponseData {
+    if (thirdPartySharingResponseData.jsonResponse == nil) {
+        return;
+    }
+
+    NSDictionary *thirdPartySharingSettings = [thirdPartySharingResponseData.jsonResponse
+                                               objectForKey:@"third_party_sharing"];
+
+    if (thirdPartySharingSettings == nil || ![thirdPartySharingSettings isKindOfClass:[NSDictionary class]]) {
+        // nothing to update
+        return;
+    }
+
+    NSData *jsonData = [NSJSONSerialization dataWithJSONObject:thirdPartySharingSettings
+                                                       options:0
+                                                         error:nil];
+    NSString *jsonString = [[NSString alloc] initWithData:jsonData encoding:NSUTF8StringEncoding];
+    if (jsonString == nil) {
+        return;
+    }
+
+    ADJThirdPartySharingResult *thirdPartySharingResult =
+    [[ADJThirdPartySharingResult alloc] initWithThirdPartySharingSettings:jsonString];
+    BOOL toLaunchThirdPartySharingSettingsChangedDelegate =
+        [selfI updateThirdPartySharingResultI:selfI thirdPartySharingResult:thirdPartySharingResult];
+
+    if (toLaunchThirdPartySharingSettingsChangedDelegate) {
+        [selfI.logger debug:@"Launching third party sharing settings changed delegate"];
+        [ADJUtil launchInMainThread:selfI.adjustDelegate
+                           selector:@selector(adjustThirdPartySharingSettingsChanged:)
+                         withObject:thirdPartySharingResult];
+    }
+}
+
 - (void)launchPurchaseVerificationResponseTasksI:(ADJActivityHandler *)selfI
                 purchaseVerificationResponseData:(ADJPurchaseVerificationResponseData *)responseData {
     [selfI.logger debug:
@@ -1619,6 +1938,58 @@ const BOOL kSkanRegisterLockWindow = NO;
 
     if (responseData.purchaseVerificationPackage && responseData.purchaseVerificationPackage.event) {
         [self trackEvent:responseData.purchaseVerificationPackage.event];
+    }
+}
+
+- (void)processRemoteTriggers:(ADJResponseData *)responseData {
+    // process remote triggers independently from other response processing
+    if (responseData.jsonResponse == nil) {
+        return;
+    }
+    
+    NSArray *remoteTriggerss = [responseData.jsonResponse objectForKey:@"remote_triggers"];
+    if (remoteTriggerss == nil || ![remoteTriggerss isKindOfClass:[NSArray class]]) {
+        return;
+    }
+    
+    if (remoteTriggerss.count == 0) {
+        return;
+    }
+    
+    // check if the delegate implements remote trigger callback
+    if (self.adjustDelegate == nil) {
+        return;
+    }
+    
+    if (![self.adjustDelegate respondsToSelector:@selector(adjustRemoteTriggerReceived:)]) {
+        return;
+    }
+    
+    // process each remote trigger in order
+    for (NSDictionary *callbackDict in remoteTriggerss) {
+        if (![callbackDict isKindOfClass:[NSDictionary class]]) {
+            [self.logger warn:@"Invalid remote trigger item, skipping"];
+            continue;
+        }
+        
+        NSString *label = [callbackDict objectForKey:@"label"];
+        NSDictionary *payload = [callbackDict objectForKey:@"payload"];
+        
+        if (label == nil || ![label isKindOfClass:[NSString class]]) {
+            [self.logger warn:@"Remote trigger missing or invalid label, skipping"];
+            continue;
+        }
+        
+        if (payload == nil || ![payload isKindOfClass:[NSDictionary class]]) {
+            [self.logger warn:@"Remote trigger missing or invalid payload, skipping"];
+            continue;
+        }
+        
+        ADJRemoteTrigger *remoteTrigger = [[ADJRemoteTrigger alloc] initWithLabel:label
+                                                                          payload:payload];
+        [ADJUtil launchInMainThread:self.adjustDelegate
+                           selector:@selector(adjustRemoteTriggerReceived:)
+                         withObject:remoteTrigger];
     }
 }
 
@@ -1655,12 +2026,9 @@ const BOOL kSkanRegisterLockWindow = NO;
         return;
     }
 
-    [ADJUtil launchSynchronisedWithObject:[ADJActivityState class]
-                                    block:^{
-        selfI.activityState.adid = adid;
-    }];
+    selfI.activityState.adid = adid;
     [selfI writeActivityStateI:selfI];
-    [selfI processCachedAdidReadCallback];
+    [selfI processCachedAdidReadCallbackI:selfI];
 }
 
 - (BOOL)updateAttributionI:(ADJActivityHandler *)selfI
@@ -1673,10 +2041,10 @@ const BOOL kSkanRegisterLockWindow = NO;
     }
     // copy attribution property
     //  to avoid using the same object for the delegate
-    selfI.attribution = attribution;
+    selfI.attribution = [attribution copy];
     [selfI writeAttributionI:selfI];
 
-    [selfI processCachedAttributionReadCallback];
+    [selfI processCachedAttributionReadCallbackI:selfI];
 
     if (selfI.adjustDelegate == nil) {
         return NO;
@@ -1689,43 +2057,151 @@ const BOOL kSkanRegisterLockWindow = NO;
     return YES;
 }
 
-- (void)processCachedAttributionReadCallback {
-    __block ADJAttribution *_Nullable localAttribution = self.attribution;
-    if (localAttribution == nil) {
+- (void)processCachedAttributionReadCallbackI:(ADJActivityHandler *)selfI {
+    if (selfI.attribution == nil) {
         return;
     }
-    if (self.savedPreLaunch.cachedAttributionReadCallbacksArray == nil) {
-        return;
-    }
+    
+    // get attribution copy
+    ADJAttribution *attributionSnapshot = [selfI.attribution copy];
 
-    for (ADJAttributionGetterBlock attributionCallback in
-         self.savedPreLaunch.cachedAttributionReadCallbacksArray) {
-        __block ADJAttributionGetterBlock localAttributionCallback = attributionCallback;
+    // we don't have to sync the access to this array - once ActivityHandler is created, this array
+    // is accessed from the internal queue only.
+    NSArray *attributionCallbacksCopy = [selfI.savedPreLaunch.cachedAttributionReadCallbacksArray copy];
+    [selfI.savedPreLaunch.cachedAttributionReadCallbacksArray removeAllObjects];
+
+    // process regular attribution callbacks
+    for (ADJAttributionGetterBlock attributionCallback in attributionCallbacksCopy) {
         [ADJUtil launchInMainThread:^{
-            localAttributionCallback(localAttribution);
+            attributionCallback(attributionSnapshot);
         }];
     }
 
-    [self.savedPreLaunch.cachedAttributionReadCallbacksArray removeAllObjects];
+    // process timeout attribution callbacks
+    NSArray *attributionTimeoutCallbacksCopy = nil;
+    // we have to sync the array altering here due to the fact it's accessed from different queues
+    @synchronized (selfI.savedPreLaunch.cachedAttributionTimeoutCallbacksArray) {
+        attributionTimeoutCallbacksCopy = [selfI.savedPreLaunch.cachedAttributionTimeoutCallbacksArray copy];
+        [selfI.savedPreLaunch.cachedAttributionTimeoutCallbacksArray removeAllObjects];
+    }
+
+    for (ADJTimeoutCallback *timeoutCallback in attributionTimeoutCallbacksCopy) {
+        [ADJUtil launchInMainThread:^{
+            // cancel any pending timeout
+            if (timeoutCallback.timeoutBlock != nil) {
+                dispatch_block_cancel(timeoutCallback.timeoutBlock);
+            }
+
+            if (timeoutCallback.attributionCallback != nil) {
+                timeoutCallback.attributionCallback(attributionSnapshot);
+                // null callback to call it only once
+                timeoutCallback.attributionCallback = nil;
+                timeoutCallback.timeoutBlock = nil;
+            }
+        }];
+    }
 }
 
-- (void)processCachedAdidReadCallback {
-    __block NSString *_Nullable localAdid = self.activityState == nil ? nil : self.activityState.adid;
+- (void)processCachedAdidReadCallbackI:(ADJActivityHandler *)selfI {
+    NSString *localAdid = (selfI.activityState == nil) ? nil : selfI.activityState.adid;
     if (localAdid == nil) {
         return;
     }
-    if (self.savedPreLaunch.cachedAdidReadCallbacksArray == nil) {
-        return;
-    }
 
-    for (ADJAdidGetterBlock adidCallback in self.savedPreLaunch.cachedAdidReadCallbacksArray) {
-        __block ADJAdidGetterBlock localAdidCallback = adidCallback;
+    // we don't have to sync the access to this array - once ActivityHandler is created, this array
+    // is accessed from the internal queue only.
+    NSArray *adidCallbacksCopy = [selfI.savedPreLaunch.cachedAdidReadCallbacksArray copy];
+    [selfI.savedPreLaunch.cachedAdidReadCallbacksArray removeAllObjects];
+
+    // process regular adid callbacks
+    for (ADJAdidGetterBlock adidCallback in adidCallbacksCopy) {
         [ADJUtil launchInMainThread:^{
-            localAdidCallback(localAdid);
+            adidCallback(localAdid);
         }];
     }
 
-    [self.savedPreLaunch.cachedAdidReadCallbacksArray removeAllObjects];
+    // process timeout adid callbacks
+    NSArray *adidTimeoutCallbacksCopy = nil;
+    // we have to sync the array altering here due to the fact it's accessed from different queues
+    @synchronized (selfI.savedPreLaunch.cachedAdidTimeoutCallbacksArray) {
+        adidTimeoutCallbacksCopy = [selfI.savedPreLaunch.cachedAdidTimeoutCallbacksArray copy];
+        [selfI.savedPreLaunch.cachedAdidTimeoutCallbacksArray removeAllObjects];
+    }
+
+    for (ADJTimeoutCallback *timeoutCallback in adidTimeoutCallbacksCopy) {
+        [ADJUtil launchInMainThread:^{
+            // cancel any pending timeout
+            if (timeoutCallback.timeoutBlock != nil) {
+                dispatch_block_cancel(timeoutCallback.timeoutBlock);
+            }
+
+            if (timeoutCallback.adidCallback != nil) {
+                timeoutCallback.adidCallback(localAdid);
+                // null callback to call it only once
+                timeoutCallback.adidCallback = nil;
+                timeoutCallback.timeoutBlock = nil;
+            }
+        }];
+    }
+}
+
+- (BOOL)updateThirdPartySharingResultI:(ADJActivityHandler *)selfI
+               thirdPartySharingResult:(ADJThirdPartySharingResult *)thirdPartySharingResult {
+    if (thirdPartySharingResult == nil) {
+        return NO;
+    }
+
+    if ([thirdPartySharingResult isEqual:selfI.thirdPartySharingResult]) {
+        return NO;
+    }
+
+    // copy third party sharing result property
+    // to avoid using the same object for the callback
+    selfI.thirdPartySharingResult = [thirdPartySharingResult copy];
+    [ADJUserDefaults saveThirdPartySharingResult:selfI.thirdPartySharingResult];
+
+    [selfI processCachedThirdPartySharingReadCallbackI:selfI];
+
+    if (selfI.adjustDelegate == nil) {
+        return NO;
+    }
+
+    if (![selfI.adjustDelegate respondsToSelector:@selector(adjustThirdPartySharingSettingsChanged:)]) {
+        return NO;
+    }
+
+    return YES;
+}
+
+- (void)processCachedThirdPartySharingReadCallbackI:(ADJActivityHandler *)selfI {
+    if (selfI.thirdPartySharingResult == nil) {
+        return;
+    }
+
+    // process timeout third party sharing callbacks
+    NSArray *thirdPartySharingTimeoutCallbacksCopy = nil;
+    // we have to sync the array altering here due to the fact it's accessed from different queues
+    @synchronized (selfI.savedPreLaunch.cachedThirdPartySharingTimeoutCallbacksArray) {
+        thirdPartySharingTimeoutCallbacksCopy = [selfI.savedPreLaunch.cachedThirdPartySharingTimeoutCallbacksArray copy];
+        [selfI.savedPreLaunch.cachedThirdPartySharingTimeoutCallbacksArray removeAllObjects];
+    }
+
+    ADJThirdPartySharingResult *thirdPartySharingResultSnapshot = [selfI.thirdPartySharingResult copy];
+    for (ADJTimeoutCallback *timeoutCallback in thirdPartySharingTimeoutCallbacksCopy) {
+        [ADJUtil launchInMainThread:^{
+            // cancel any pending timeout
+            if (timeoutCallback.timeoutBlock != nil) {
+                dispatch_block_cancel(timeoutCallback.timeoutBlock);
+            }
+
+            if (timeoutCallback.thirdPartySharingCallback != nil) {
+                timeoutCallback.thirdPartySharingCallback(thirdPartySharingResultSnapshot);
+                // null callback to call it only once
+                timeoutCallback.thirdPartySharingCallback = nil;
+                timeoutCallback.timeoutBlock = nil;
+            }
+        }];
+    }
 }
 
 - (void)setEnabledI:(ADJActivityHandler *)selfI enabled:(BOOL)enabled {
@@ -1759,10 +2235,7 @@ const BOOL kSkanRegisterLockWindow = NO;
     }
 
     // Save new enabled state in activity state.
-    [ADJUtil launchSynchronisedWithObject:[ADJActivityState class]
-                                    block:^{
-        selfI.activityState.enabled = enabled;
-    }];
+    selfI.activityState.enabled = enabled;
     [selfI writeActivityStateI:selfI];
 
     // Check if upon enabling install has been tracked.
@@ -1792,7 +2265,7 @@ const BOOL kSkanRegisterLockWindow = NO;
             [self setPushTokenString:pushTokenString];
         }
         if (selfI.adjustConfig.isAdServicesEnabled == YES) {
-            [selfI checkForAdServicesAttributionI:selfI];
+            [selfI.adServicesManager checkForAdServicesAttribution];
         }
     }
 
@@ -1822,29 +2295,6 @@ const BOOL kSkanRegisterLockWindow = NO;
     selfI.cachedLastMeasurementConsentTrack = nil;
 }
 
-- (BOOL)shouldFetchAdServicesI:(ADJActivityHandler *)selfI {
-    if (selfI.adjustConfig.isAdServicesEnabled == NO) {
-        return NO;
-    }
-    
-    // Fetch if no attribution OR not sent to backend yet
-    if ([ADJUserDefaults getAdServicesTracked]) {
-        [selfI.logger debug:@"AdServices attribution info already read"];
-    }
-    return (selfI.attribution == nil || ![ADJUserDefaults getAdServicesTracked]);
-}
-
-- (void)checkForAdServicesAttributionI:(ADJActivityHandler *)selfI {
-    if (@available(iOS 14.3, tvOS 14.3, *)) {
-        if ([selfI shouldFetchAdServicesI:selfI]) {
-            dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-                NSError *error = nil;
-                NSString *token = [ADJUtil fetchAdServicesAttribution:&error];
-                [selfI setAdServicesAttributionToken:token error:error];
-            });
-        }
-    }
-}
 
 - (void)setOfflineModeI:(ADJActivityHandler *)selfI
                 offline:(BOOL)offline {
@@ -1954,11 +2404,8 @@ remainsPausedMessage:(NSString *)remainsPausedMessage
     }
 
     double now = [NSDate.date timeIntervalSince1970];
-    [ADJUtil launchSynchronisedWithObject:[ADJActivityState class]
-                                    block:^{
-        double lastInterval = now - selfI.activityState.lastActivity;
-        selfI.activityState.lastInterval = lastInterval;
-    }];
+    double lastInterval = now - selfI.activityState.lastActivity;
+    selfI.activityState.lastInterval = lastInterval;
     ADJPackageBuilder *clickBuilder =
     [[ADJPackageBuilder alloc] initWithPackageParams:selfI.packageParams
                                        activityState:selfI.activityState
@@ -1967,7 +2414,8 @@ remainsPausedMessage:(NSString *)remainsPausedMessage
                                trackingStatusManager:selfI.trackingStatusManager
                             firstSessionDelayManager:selfI.firstSessionDelayManager
                                            createdAt:now
-                                          odmEnabled:selfI.isOdmEnabled];
+                                          odmEnabled:selfI.isOdmEnabled
+                    remoteTriggerCallbackImplemented:[selfI.adjustDelegate respondsToSelector:@selector(adjustRemoteTriggerReceived:)]];
     clickBuilder.internalState = selfI.internalState;
     clickBuilder.deeplinkParameters = [adjustDeepLinks copy];
     clickBuilder.attribution = deeplinkAttribution;
@@ -2071,23 +2519,21 @@ remainsPausedMessage:(NSString *)remainsPausedMessage
     }
 
     // save new push token
-    [ADJUtil launchSynchronisedWithObject:[ADJActivityState class]
-                                    block:^{
-        selfI.activityState.pushToken = pushTokenDataAsString;
-    }];
+    selfI.activityState.pushToken = pushTokenDataAsString;
     [selfI writeActivityStateI:selfI];
 
     // send info package
     double now = [NSDate.date timeIntervalSince1970];
-    ADJPackageBuilder *infoBuilder = [[ADJPackageBuilder alloc]
-                                      initWithPackageParams:selfI.packageParams
-                                      activityState:selfI.activityState
-                                      config:selfI.adjustConfig
-                                      globalParameters:selfI.globalParameters
-                                      trackingStatusManager:selfI.trackingStatusManager
-                                      firstSessionDelayManager:selfI.firstSessionDelayManager
-                                      createdAt:now
-                                      odmEnabled:selfI.isOdmEnabled];
+    ADJPackageBuilder *infoBuilder =
+    [[ADJPackageBuilder alloc] initWithPackageParams:selfI.packageParams
+                                       activityState:selfI.activityState
+                                              config:selfI.adjustConfig
+                                    globalParameters:selfI.globalParameters
+                               trackingStatusManager:selfI.trackingStatusManager
+                            firstSessionDelayManager:selfI.firstSessionDelayManager
+                                           createdAt:now
+                                          odmEnabled:selfI.isOdmEnabled
+                    remoteTriggerCallbackImplemented:[selfI.adjustDelegate respondsToSelector:@selector(adjustRemoteTriggerReceived:)]];
     infoBuilder.internalState = selfI.internalState;
     ADJActivityPackage *infoPackage = [infoBuilder buildInfoPackage:@"push"];
     [selfI.packageHandler addPackage:infoPackage];
@@ -2116,23 +2562,21 @@ remainsPausedMessage:(NSString *)remainsPausedMessage
     }
 
     // save new push token
-    [ADJUtil launchSynchronisedWithObject:[ADJActivityState class]
-                                    block:^{
-        selfI.activityState.pushToken = pushTokenString;
-    }];
+    selfI.activityState.pushToken = pushTokenString;
     [selfI writeActivityStateI:selfI];
 
     // send info package
     double now = [NSDate.date timeIntervalSince1970];
-    ADJPackageBuilder *infoBuilder = [[ADJPackageBuilder alloc]
-                                      initWithPackageParams:selfI.packageParams
-                                      activityState:selfI.activityState
-                                      config:selfI.adjustConfig
-                                      globalParameters:selfI.globalParameters
-                                      trackingStatusManager:selfI.trackingStatusManager
-                                      firstSessionDelayManager:selfI.firstSessionDelayManager
-                                      createdAt:now
-                                      odmEnabled:selfI.isOdmEnabled];
+    ADJPackageBuilder *infoBuilder =
+    [[ADJPackageBuilder alloc] initWithPackageParams:selfI.packageParams
+                                       activityState:selfI.activityState
+                                              config:selfI.adjustConfig
+                                    globalParameters:selfI.globalParameters
+                               trackingStatusManager:selfI.trackingStatusManager
+                            firstSessionDelayManager:selfI.firstSessionDelayManager
+                                           createdAt:now
+                                          odmEnabled:selfI.isOdmEnabled
+                    remoteTriggerCallbackImplemented:[selfI.adjustDelegate respondsToSelector:@selector(adjustRemoteTriggerReceived:)]];
     infoBuilder.internalState = selfI.internalState;
     ADJActivityPackage *infoPackage = [infoBuilder buildInfoPackage:@"push"];
     [selfI.packageHandler addPackage:infoPackage];
@@ -2154,23 +2598,21 @@ remainsPausedMessage:(NSString *)remainsPausedMessage
         return;
     }
 
-    [ADJUtil launchSynchronisedWithObject:[ADJActivityState class]
-                                    block:^{
-        selfI.activityState.isGdprForgotten = YES;
-    }];
+    selfI.activityState.isGdprForgotten = YES;
     [selfI writeActivityStateI:selfI];
 
     // Send GDPR package
     double now = [NSDate.date timeIntervalSince1970];
-    ADJPackageBuilder *gdprBuilder = [[ADJPackageBuilder alloc]
-                                      initWithPackageParams:selfI.packageParams
-                                      activityState:selfI.activityState
-                                      config:selfI.adjustConfig
-                                      globalParameters:selfI.globalParameters
-                                      trackingStatusManager:selfI.trackingStatusManager
-                                      firstSessionDelayManager:selfI.firstSessionDelayManager
-                                      createdAt:now
-                                      odmEnabled:selfI.isOdmEnabled];
+    ADJPackageBuilder *gdprBuilder =
+    [[ADJPackageBuilder alloc] initWithPackageParams:selfI.packageParams
+                                       activityState:selfI.activityState
+                                              config:selfI.adjustConfig
+                                    globalParameters:selfI.globalParameters
+                               trackingStatusManager:selfI.trackingStatusManager
+                            firstSessionDelayManager:selfI.firstSessionDelayManager
+                                           createdAt:now
+                                          odmEnabled:selfI.isOdmEnabled
+                    remoteTriggerCallbackImplemented:[selfI.adjustDelegate respondsToSelector:@selector(adjustRemoteTriggerReceived:)]];
     gdprBuilder.internalState = selfI.internalState;
     ADJActivityPackage *gdprPackage = [gdprBuilder buildGdprPackage];
     [selfI.packageHandler addPackage:gdprPackage];
@@ -2182,10 +2624,7 @@ remainsPausedMessage:(NSString *)remainsPausedMessage
 - (void)setTrackingStateOptedOutI:(ADJActivityHandler *)selfI {
     // In case of web opt out, once response from backend arrives isGdprForgotten field in this moment defaults to NO.
     // Set it to YES regardless of state, since at this moment it should be YES.
-    [ADJUtil launchSynchronisedWithObject:[ADJActivityState class]
-                                    block:^{
-        selfI.activityState.isGdprForgotten = YES;
-    }];
+    selfI.activityState.isGdprForgotten = YES;
     [selfI writeActivityStateI:selfI];
 
     [selfI setEnabled:NO];
@@ -2232,14 +2671,16 @@ remainsPausedMessage:(NSString *)remainsPausedMessage
         
         // send sdk_click
         double now = [NSDate.date timeIntervalSince1970];
-        ADJPackageBuilder *clickBuilder = [[ADJPackageBuilder alloc] initWithPackageParams:selfI.packageParams
-                                                                             activityState:selfI.activityState
-                                                                                    config:selfI.adjustConfig
-                                                                          globalParameters:selfI.globalParameters
-                                                                     trackingStatusManager:selfI.trackingStatusManager
-                                                                  firstSessionDelayManager:selfI.firstSessionDelayManager
-                                                                                 createdAt:now
-                                                                                odmEnabled:selfI.isOdmEnabled];
+        ADJPackageBuilder *clickBuilder =
+        [[ADJPackageBuilder alloc] initWithPackageParams:selfI.packageParams
+                                           activityState:selfI.activityState
+                                                  config:selfI.adjustConfig
+                                        globalParameters:selfI.globalParameters
+                                   trackingStatusManager:selfI.trackingStatusManager
+                                firstSessionDelayManager:selfI.firstSessionDelayManager
+                                               createdAt:now
+                                              odmEnabled:selfI.isOdmEnabled
+                        remoteTriggerCallbackImplemented:[selfI.adjustDelegate respondsToSelector:@selector(adjustRemoteTriggerReceived:)]];
         clickBuilder.internalState = selfI.internalState;
         clickBuilder.clickTime = [NSDate dateWithTimeIntervalSince1970:now];
         ADJActivityPackage *clickPackage = [clickBuilder buildClickPackage:ADJClickSourceLinkMe
@@ -2275,14 +2716,16 @@ remainsPausedMessage:(NSString *)remainsPausedMessage
     }
 
     double now = [NSDate.date timeIntervalSince1970];
-    ADJPackageBuilder *cb = [[ADJPackageBuilder alloc] initWithPackageParams:selfI.packageParams
-                                                               activityState:selfI.activityState
-                                                                      config:selfI.adjustConfig
-                                                            globalParameters:selfI.globalParameters
-                                                       trackingStatusManager:selfI.trackingStatusManager
-                                                    firstSessionDelayManager:selfI.firstSessionDelayManager
-                                                                   createdAt:now
-                                                                  odmEnabled:selfI.isOdmEnabled];
+    ADJPackageBuilder *cb =
+    [[ADJPackageBuilder alloc] initWithPackageParams:selfI.packageParams
+                                       activityState:selfI.activityState
+                                              config:selfI.adjustConfig
+                                    globalParameters:selfI.globalParameters
+                               trackingStatusManager:selfI.trackingStatusManager
+                            firstSessionDelayManager:selfI.firstSessionDelayManager
+                                           createdAt:now
+                                          odmEnabled:selfI.isOdmEnabled
+                    remoteTriggerCallbackImplemented:[selfI.adjustDelegate respondsToSelector:@selector(adjustRemoteTriggerReceived:)]];
     cb.internalState = selfI.internalState;
     ADJActivityPackage *clickPackage = [cb buildClickPackage:ADJClickSourceGoogleOdm
                                                      odmInfo:odmInfo
@@ -2327,20 +2770,14 @@ remainsPausedMessage:(NSString *)remainsPausedMessage
     // ignore late updates
     if (lastInterval > kSessionInterval) return NO;
 
-    [ADJUtil launchSynchronisedWithObject:[ADJActivityState class]
-                                    block:^{
-        selfI.activityState.lastActivity = now;
-    }];
+    selfI.activityState.lastActivity = now;
 
     if (lastInterval < 0) {
         [selfI.logger error:@"Time travel!"];
         return YES;
     } else {
-        [ADJUtil launchSynchronisedWithObject:[ADJActivityState class]
-                                        block:^{
-            selfI.activityState.sessionLength += lastInterval;
-            selfI.activityState.timeSpent += lastInterval;
-        }];
+        selfI.activityState.sessionLength += lastInterval;
+        selfI.activityState.timeSpent += lastInterval;
     }
 
     return YES;
@@ -2348,16 +2785,14 @@ remainsPausedMessage:(NSString *)remainsPausedMessage
 
 - (void)writeActivityStateI:(ADJActivityHandler *)selfI
 {
-    [ADJUtil launchSynchronisedWithObject:[ADJActivityState class]
-                                    block:^{
-        if (selfI.activityState == nil) {
-            return;
-        }
-        [ADJUtil writeObject:selfI.activityState
-                    fileName:kActivityStateFilename
-                  objectName:@"Activity state"
-                  syncObject:[ADJActivityState class]];
-    }];
+    if (selfI.activityState == nil) {
+        return;
+    }
+    ADJActivityState *activityStateSnapshot = [selfI.activityState deepCopy];
+    [ADJUtil writeObject:activityStateSnapshot
+                fileName:kActivityStateFilename
+              objectName:@"Activity state"
+              syncObject:[ADJActivityState class]];
 }
 
 - (void)teardownActivityStateS
@@ -2375,7 +2810,8 @@ remainsPausedMessage:(NSString *)remainsPausedMessage
         if (selfI.attribution == nil) {
             return;
         }
-        [ADJUtil writeObject:selfI.attribution
+        ADJAttribution *attributionSnapshot = [selfI.attribution copy];
+        [ADJUtil writeObject:attributionSnapshot
                     fileName:kAttributionFilename
                   objectName:@"Attribution"
                   syncObject:[ADJAttribution class]];
@@ -2392,16 +2828,37 @@ remainsPausedMessage:(NSString *)remainsPausedMessage
     }
 }
 
+- (void)writeEventsMetadataI:(ADJActivityHandler *)selfI {
+    @synchronized ([ADJEventMetadata class]) {
+        if (selfI.eventsMetadata == nil) {
+            return;
+        }
+        ADJEventMetadata *eventsMetadataSnapshot = [selfI.eventsMetadata deepCopy];
+        [ADJUtil writeObject:eventsMetadataSnapshot
+                    fileName:kEventMetadataFilename
+                  objectName:@"Event metadata"
+                  syncObject:[ADJEventMetadata class]];
+    }
+}
+
+- (void)teardownEventsMetadataS
+{
+    @synchronized ([ADJEventMetadata class]) {
+        if (self.eventsMetadata == nil) {
+            return;
+        }
+        self.eventsMetadata = nil;
+    }
+}
+
+
 - (void)readActivityState {
-    [ADJUtil launchSynchronisedWithObject:[ADJActivityState class]
-                                    block:^{
-        [NSKeyedUnarchiver setClass:[ADJActivityState class] forClassName:@"AIActivityState"];
-        NSSet<Class> *allowedClasses = [NSSet setWithObjects:[ADJActivityState class], nil];
-        self.activityState = [ADJUtil readObject:kActivityStateFilename
-                                      objectName:@"Activity state"
-                                         classes:allowedClasses
-                                      syncObject:[ADJActivityState class]];
-    }];
+    [NSKeyedUnarchiver setClass:[ADJActivityState class] forClassName:@"AIActivityState"];
+    NSSet<Class> *allowedClasses = [NSSet setWithObjects:[ADJActivityState class], nil];
+    self.activityState = [ADJUtil readObject:kActivityStateFilename
+                                  objectName:@"Activity state"
+                                     classes:allowedClasses
+                                  syncObject:[ADJActivityState class]];
 }
 
 - (void)readAttribution {
@@ -2412,12 +2869,32 @@ remainsPausedMessage:(NSString *)remainsPausedMessage
                                 syncObject:[ADJAttribution class]];
 }
 
+- (void)readThirdPartySharingResult {
+    self.thirdPartySharingResult = [ADJUserDefaults getThirdPartySharingResult];
+}
+
+- (void)readEventsMetadata {
+    [ADJUtil launchSynchronisedWithObject:[ADJEventMetadata class]
+                                    block:^{
+        NSSet<Class> *allowedClasses = [NSSet setWithObjects:[ADJEventMetadata class], nil];
+        self.eventsMetadata = [ADJUtil readObject:kEventMetadataFilename
+                                       objectName:@"Event metadata"
+                                          classes:allowedClasses
+                                       syncObject:[ADJEventMetadata class]];
+        if (self.eventsMetadata == nil) {
+            self.eventsMetadata = [[ADJEventMetadata alloc] init];
+        }
+    }];
+}
+
 - (void)writeGlobalCallbackParametersI:(ADJActivityHandler *)selfI {
     @synchronized ([ADJGlobalParameters class]) {
         if (selfI.globalParameters == nil) {
             return;
         }
-        [ADJUtil writeObject:selfI.globalParameters.callbackParameters
+        NSMutableDictionary *callbackParametersSnapshot =
+            [[ADJUtil dictionaryDeepCopy:selfI.globalParameters.callbackParameters] mutableCopy];
+        [ADJUtil writeObject:callbackParametersSnapshot
                     fileName:kGlobalCallbackParametersFilename
                   objectName:@"Global Callback parameters"
                   syncObject:[ADJGlobalParameters class]];
@@ -2429,7 +2906,9 @@ remainsPausedMessage:(NSString *)remainsPausedMessage
         if (selfI.globalParameters == nil) {
             return;
         }
-        [ADJUtil writeObject:selfI.globalParameters.partnerParameters
+        NSMutableDictionary *partnerParametersSnapshot =
+            [[ADJUtil dictionaryDeepCopy:selfI.globalParameters.partnerParameters] mutableCopy];
+        [ADJUtil writeObject:partnerParametersSnapshot
                     fileName:kGlobalPartnerParametersFilename
                   objectName:@"Global Partner parameters"
                   syncObject:[ADJGlobalParameters class]];
@@ -2448,19 +2927,21 @@ remainsPausedMessage:(NSString *)remainsPausedMessage
 }
 
 - (void)readGlobalCallbackParametersI:(ADJActivityHandler *)selfI {
-    NSSet<Class> *allowedClasses = [NSSet setWithObjects:[NSDictionary class], [NSString class], nil];
-    selfI.globalParameters.callbackParameters = [ADJUtil readObject:kGlobalCallbackParametersFilename
-                                                         objectName:@"Global Callback parameters"
-                                                            classes:allowedClasses
-                                                         syncObject:[ADJGlobalParameters class]];
+    NSSet<Class> *allowedClasses = [NSSet setWithObjects:[NSDictionary class], [NSMutableDictionary class], [NSString class], nil];
+    NSDictionary *callbackParameters = [ADJUtil readObject:kGlobalCallbackParametersFilename
+                                                objectName:@"Global Callback parameters"
+                                                   classes:allowedClasses
+                                                syncObject:[ADJGlobalParameters class]];
+    selfI.globalParameters.callbackParameters = callbackParameters != nil ? [callbackParameters mutableCopy] : nil;
 }
 
 - (void)readGlobalPartnerParametersI:(ADJActivityHandler *)selfI {
-    NSSet<Class> *allowedClasses = [NSSet setWithObjects:[NSDictionary class], [NSString class], nil];
-    selfI.globalParameters.partnerParameters = [ADJUtil readObject:kGlobalPartnerParametersFilename
-                                                        objectName:@"Global Partner parameters"
-                                                           classes:allowedClasses
-                                                        syncObject:[ADJGlobalParameters class]];
+    NSSet<Class> *allowedClasses = [NSSet setWithObjects:[NSDictionary class], [NSMutableDictionary class], [NSString class], nil];
+    NSDictionary *partnerParameters = [ADJUtil readObject:kGlobalPartnerParametersFilename
+                                               objectName:@"Global Partner parameters"
+                                                  classes:allowedClasses
+                                               syncObject:[ADJGlobalParameters class]];
+    selfI.globalParameters.partnerParameters = partnerParameters != nil ? [partnerParameters mutableCopy] : nil;
 }
 
 # pragma mark - handlers status
@@ -2522,10 +3003,7 @@ remainsPausedMessage:(NSString *)remainsPausedMessage
 - (void)setAskingAttributionI:(ADJActivityHandler *)selfI
             askingAttribution:(BOOL)askingAttribution
 {
-    [ADJUtil launchSynchronisedWithObject:[ADJActivityState class]
-                                    block:^{
-        selfI.activityState.askingAttribution = askingAttribution;
-    }];
+    selfI.activityState.askingAttribution = askingAttribution;
     [selfI writeActivityStateI:selfI];
 }
 
@@ -2620,7 +3098,6 @@ remainsPausedMessage:(NSString *)remainsPausedMessage
 }
 
 - (void)updatePackagesAttStatusAndIdfaI:(ADJActivityHandler *)selfI {
-
     // Only in case ATT status is accessible (ADJConfig's isAppTrackingTransparencyUsageEnabled)
     // and not ATTrackingManagerAuthorizationStatusNotDetermined (0), update it in packages.
     int attStatus = [selfI.trackingStatusManager attStatus];
@@ -2628,14 +3105,17 @@ remainsPausedMessage:(NSString *)remainsPausedMessage
         [selfI.packageHandler updatePackagesWithAttStatus:attStatus];
         [selfI.sdkClickHandler updatePackagesWithAttStatus:attStatus];
         [selfI.purchaseVerificationHandler updatePackagesWithAttStatus:attStatus];
+        
+        // change happend from non-3 to 3
+        if (attStatus == 3) {
+            [self.logger debug:@"ATT status changed from 0 to 3, triggering AdServices re-check"];
+            [selfI.adServicesManager forceRecheckAdServicesAttribution];
+        }
     }
 
     selfI.internalState.updatePackagesAttData = NO;
     if (selfI.activityState != nil) {
-        [ADJUtil launchSynchronisedWithObject:[ADJActivityState class]
-                                        block:^{
-            selfI.activityState.updatePackagesAttData = NO;
-        }];
+        selfI.activityState.updatePackagesAttData = NO;
         [selfI writeActivityStateI:selfI];
     }
 }
@@ -2770,6 +3250,15 @@ remainsPausedMessage:(NSString *)remainsPausedMessage
     }
     selfI.globalParameters.partnerParameters = nil;
     [selfI writeGlobalPartnerParametersI:selfI];
+}
+
+- (void)setExternalUserIdI:(ADJActivityHandler *)selfI
+            externalUserId:(NSString *)externalUserId {
+    selfI.internalState.externalUserId = externalUserId;
+}
+
+- (void)removeExternalUserIdI:(ADJActivityHandler *)selfI {
+    selfI.internalState.externalUserId = @"";
 }
 
 - (void)preLaunchActionsI:(ADJActivityHandler *)selfI
@@ -2908,10 +3397,7 @@ remainsPausedMessage:(NSString *)remainsPausedMessage
         return;
     }
 
-    [ADJUtil launchSynchronisedWithObject:[ADJActivityState class]
-                                    block:^{
-        selfI.activityState.isThirdPartySharingDisabledForCoppa = YES;
-    }];
+    selfI.activityState.isThirdPartySharingDisabledForCoppa = YES;
     [selfI writeActivityStateI:selfI];
     
     ADJThirdPartySharing *thirdPartySharing =
@@ -2928,7 +3414,8 @@ remainsPausedMessage:(NSString *)remainsPausedMessage
                                trackingStatusManager:selfI.trackingStatusManager
                             firstSessionDelayManager:selfI.firstSessionDelayManager
                                            createdAt:now
-                                          odmEnabled:selfI.isOdmEnabled];
+                                          odmEnabled:selfI.isOdmEnabled
+                    remoteTriggerCallbackImplemented:[selfI.adjustDelegate respondsToSelector:@selector(adjustRemoteTriggerReceived:)]];
     tpsBuilder.internalState = selfI.internalState;
 
     ADJActivityPackage *dtpsPackage = [tpsBuilder buildThirdPartySharingPackage:thirdPartySharing];
@@ -2942,10 +3429,7 @@ remainsPausedMessage:(NSString *)remainsPausedMessage
     }
     
     if(selfI.activityState.isThirdPartySharingDisabledForCoppa) {
-        [ADJUtil launchSynchronisedWithObject:[ADJActivityState class]
-                                        block:^{
-            selfI.activityState.isThirdPartySharingDisabledForCoppa = NO;
-        }];
+        selfI.activityState.isThirdPartySharingDisabledForCoppa = NO;
         [selfI writeActivityStateI:selfI];
     }
 }
@@ -3085,7 +3569,12 @@ typedef NS_ENUM(NSUInteger, ADJDelayState) {
         return;
     }
 
-    [self initSdkBlock:self.initBlock strongActivityHandler:strongActivityHandler];
+    NSString *externalUserId = [ADJUserDefaults getExternalUserId];
+    void (^initBlock)(ADJActivityHandler *selfI, BOOL isInactive) = self.initBlock;
+    [self initSdkBlock:^(ADJActivityHandler *selfI, BOOL isInactive) {
+        selfI.internalState.externalUserId = externalUserId;
+        initBlock(selfI, isInactive);
+    } strongActivityHandler:strongActivityHandler];
 
     return;
 }
@@ -3152,6 +3641,10 @@ typedef NS_ENUM(NSUInteger, ADJDelayState) {
 
 - (BOOL)wasSet {
     return self.delayState != ADJDelayStateNotSet;
+}
+
+- (BOOL)isDelayActive {
+    return self.delayState == ADJDelayStateStarted;
 }
 
 - (void)initSdkBlock:
@@ -3303,6 +3796,11 @@ typedef NS_ENUM(NSUInteger, ADJDelayState) {
     BOOL statusHasBeenUpdated = [self updateAttStatus:status];
     if (statusHasBeenUpdated) {
         [self.activityHandler trackAttStatusUpdate];
+        
+        // if status has changed to 3, re-fetch ASA token
+        if (status == 3) {
+            [self.activityHandler forceRecheckAdServicesAttribution];
+        }
     }
 }
 
@@ -3311,17 +3809,17 @@ typedef NS_ENUM(NSUInteger, ADJDelayState) {
         return NO;
     }
 
-    if (self.activityHandler.activityState == nil) {
+    ADJActivityState *activityStateSnapshot = [self.activityHandler activityStateCopy];
+    if (activityStateSnapshot == nil) {
         return NO;
     }
 
-    if (readAttStatus == self.activityHandler.activityState.trackingManagerAuthorizationStatus) {
+    if (readAttStatus == activityStateSnapshot.trackingManagerAuthorizationStatus) {
         return NO;
     }
 
-    [ADJUtil launchSynchronisedWithObject:[ADJActivityState class]
-                                    block:^{
-        self.activityHandler.activityState.trackingManagerAuthorizationStatus = readAttStatus;
+    [self.activityHandler updateActivityStateWithBlock:^(ADJActivityState *activityState) {
+        activityState.trackingManagerAuthorizationStatus = readAttStatus;
     }];
     [self.activityHandler writeActivityState];
 
@@ -3357,6 +3855,143 @@ typedef NS_ENUM(NSUInteger, ADJDelayState) {
 
     [ADJUserDefaults setAttWaitingRemainingSeconds:(seconds-1)];
     [self startWaitingForAttStatus];
+}
+
+@end
+
+@interface ADJAdServicesManager ()
+@property (nonatomic, readonly, weak) ADJActivityHandler *activityHandler;
+@property (nonatomic, assign) NSInteger retriesLeft;
+@property (nonatomic, assign) BOOL isRechecking;
+@end
+
+@implementation ADJAdServicesManager
+
+- (instancetype)initWithActivityHandler:(ADJActivityHandler *)activityHandler {
+    self = [super init];
+    if (self == nil) {
+        return nil;
+    }
+
+    _activityHandler = activityHandler;
+    _retriesLeft = kAdServicesdRetriesCount;
+    _isRechecking = NO;
+    
+    return self;
+}
+
+- (void)checkForAdServicesAttribution {
+    ADJActivityHandler *activityHandler = self.activityHandler;
+    if (activityHandler == nil) {
+        return;
+    }
+    
+    [ADJUtil launchInQueue:activityHandler.internalQueue
+                selfInject:activityHandler
+                     block:^(ADJActivityHandler * selfI) {
+        [self checkForAdServicesAttributionI:selfI];
+    }];
+}
+
+- (void)forceRecheckAdServicesAttribution {
+    ADJActivityHandler *activityHandler = self.activityHandler;
+    if (activityHandler == nil) {
+        return;
+    }
+    
+    [ADJUtil launchInQueue:activityHandler.internalQueue
+                selfInject:activityHandler
+                     block:^(ADJActivityHandler * selfI) {
+        [self forceRecheckAdServicesAttributionI:selfI];
+    }];
+}
+
+- (void)checkForAdServicesAttributionI:(ADJActivityHandler *)selfI {
+    if (@available(iOS 14.3, tvOS 14.3, *)) {
+        if ([self shouldFetchAdServicesI:selfI]) {
+            dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+                NSError *error = nil;
+                NSString *token = [ADJUtil fetchAdServicesAttribution:&error];
+                [ADJUtil launchInQueue:selfI.internalQueue
+                            selfInject:selfI
+                                 block:^(ADJActivityHandler * selfI) {
+                    [self setAdServicesAttributionTokenI:token error:error activityHandler:selfI];
+                }];
+            });
+            return;
+        }
+    }
+
+    // if async operation doesn't start (shouldFetchAdServicesI returned NO),
+    // OR
+    // if iOS version doesn't support AdServices,
+    // reset the recheck flag if it was set
+    if (self.isRechecking) {
+        self.isRechecking = NO;
+    }
+}
+
+- (void)forceRecheckAdServicesAttributionI:(ADJActivityHandler *)selfI {
+    // guard against concurrent execution - if already rechecking, skip this call
+    if (self.isRechecking) {
+        return;
+    }
+    
+    if (@available(iOS 14.3, tvOS 14.3, *)) {
+        if (selfI.adjustConfig.isAdServicesEnabled == YES) {
+            // mark that we're starting a recheck
+            self.isRechecking = YES;
+            // clear the tracked flag to force re-reading
+            [ADJUserDefaults removeAdServicesTracked];
+            // now call the regular check which will proceed since the flag is cleared
+            [self checkForAdServicesAttributionI:selfI];
+        }
+    }
+}
+
+- (BOOL)shouldFetchAdServicesI:(ADJActivityHandler *)selfI {
+    if (selfI.adjustConfig.isAdServicesEnabled == NO) {
+        return NO;
+    }
+    
+    // Fetch if no attribution OR not sent to backend yet
+    BOOL isAdServicesAlreadyTracked = [ADJUserDefaults getAdServicesTracked];
+    if (isAdServicesAlreadyTracked) {
+        [selfI.logger debug:@"AdServices attribution info already fetched and tracked"];
+    }
+    return (selfI.attribution == nil || !isAdServicesAlreadyTracked);
+}
+
+- (void)setAdServicesAttributionTokenI:(NSString *)token
+                                 error:(NSError *)error
+                       activityHandler:(ADJActivityHandler *)selfI {
+
+    NSString *tokenToSend = token;
+    NSNumber *errorToSend = (error != nil) ? [NSNumber numberWithInteger:error.code] : nil;
+    if (![ADJUtil isNull:error]) {
+        [selfI.logger warn:@"Unable to read AdServices details"];
+
+        // 3 == platform not supported
+        if (error.code != 3 && self.retriesLeft > 0) {
+            self.retriesLeft = self.retriesLeft - 1;
+            // retry after 5 seconds
+            dispatch_time_t retryTime = dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC);
+            dispatch_after(retryTime, selfI.internalQueue, ^{
+                [self checkForAdServicesAttributionI:selfI];
+            });
+            return;
+        }
+
+        // we get a critical error
+        tokenToSend = nil;
+    }
+
+    // reset the recheck flag when operation completes (success or no more retries)
+    self.isRechecking = NO;
+    self.retriesLeft = kAdServicesdRetriesCount;
+    [selfI sendAdServicesClickPackageI:selfI
+                                 token:tokenToSend
+                       errorCodeNumber:errorToSend];
 }
 
 @end

@@ -8,6 +8,7 @@
 
 #import <Foundation/Foundation.h>
 #import "ADJDeeplink.h"
+#import "ADJThirdPartySharingResult.h"
 
 @interface ADJUserDefaults : NSObject
 
@@ -47,6 +48,8 @@
 + (void)setAdServicesTracked;
 
 + (BOOL)getAdServicesTracked;
+
++ (void)removeAdServicesTracked;
 
 + (void)saveSkadRegisterCallTimestamp:(NSDate *)callTime;
 
@@ -88,5 +91,14 @@
 
 + (BOOL)getGoogleOdmInfoProcessed;
 
++ (void)saveThirdPartySharingResult:(ADJThirdPartySharingResult *)thirdPartySharingResult;
+
++ (ADJThirdPartySharingResult *)getThirdPartySharingResult;
+
++ (void)removeThirdPartySharingResult;
+
++ (void)setExternalUserId:(NSString *)externalUserId;
+
++ (NSString *)getExternalUserId;
 
 @end

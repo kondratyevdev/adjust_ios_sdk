@@ -13,16 +13,20 @@
 
 #import <AdjustSdk/AdjustSdk.h>
 
+static NSUInteger const kADJWBMaxCallbackIdLength = 128;
+
 @interface AdjustBridge() <WKScriptMessageHandler, AdjustDelegate>
 
 @property BOOL isDeferredDeeplinkOpeningEnabled;
 @property (nonatomic, copy) NSString *attributionCallbackName;
+@property (nonatomic, copy) NSString *thirdPartySharingSettingsChangedCallbackName;
 @property (nonatomic, copy) NSString *eventSuccessCallbackName;
 @property (nonatomic, copy) NSString *eventFailureCallbackName;
 @property (nonatomic, copy) NSString *sessionSuccessCallbackName;
 @property (nonatomic, copy) NSString *sessionFailureCallbackName;
 @property (nonatomic, copy) NSString *deferredDeeplinkCallbackName;
 @property (nonatomic, copy) NSString *skanUpdatedCallbackName;
+@property (nonatomic, copy) NSString *remoteTriggerCallbackName;
 @property (nonatomic, copy) NSString *fbPixelDefaultEventToken;
 @property (nonatomic, strong) NSMutableArray *urlStrategyDomains;
 @property (nonatomic, strong) NSMutableDictionary *fbPixelMapping;
@@ -47,12 +51,14 @@
 
 - (void)resetAdjustBridge {
     self.attributionCallbackName = nil;
+    self.thirdPartySharingSettingsChangedCallbackName = nil;
     self.eventSuccessCallbackName = nil;
     self.eventFailureCallbackName = nil;
     self.sessionSuccessCallbackName = nil;
     self.sessionFailureCallbackName = nil;
     self.deferredDeeplinkCallbackName = nil;
     self.skanUpdatedCallbackName = nil;
+    self.remoteTriggerCallbackName = nil;
 }
 
 #pragma mark - Public Methods
@@ -65,7 +71,7 @@
         [controller addUserScript:[[WKUserScript.class alloc]
                                    initWithSource:adjust_js
                                    injectionTime:WKUserScriptInjectionTimeAtDocumentStart
-                                   forMainFrameOnly:NO]];
+                                   forMainFrameOnly:YES]];
         [controller addScriptMessageHandler:self name:@"adjust"];
     }
 }
@@ -83,6 +89,13 @@
 
 - (void)userContentController:(nonnull WKUserContentController *)userContentController
       didReceiveScriptMessage:(nonnull WKScriptMessage *)message {
+    if (![message.name isEqualToString:@"adjust"]) {
+        return;
+    }
+    if (message.frameInfo != nil && !message.frameInfo.isMainFrame) {
+        [self.logger warn:@"Ignoring bridge call from non-main frame"];
+        return;
+    }
     if ([message.body isKindOfClass:[NSDictionary class]]) {
         [self handleMessageFromWebview:message.body];
     }
@@ -92,8 +105,17 @@
 
 - (void)handleMessageFromWebview:(NSDictionary<NSString *,id> *)message {
     NSString *methodName = [message objectForKey:ADJWBMethodNameKey];
-    NSString *callbackId = [message objectForKey:ADJWBCallbackIdKey];
+    NSString *callbackId = [self validatedCallbackId:[message objectForKey:ADJWBCallbackIdKey]];
     id parameters = [message objectForKey:ADJWBParametersKey];
+
+    if (![methodName isKindOfClass:[NSString class]] || methodName.length == 0) {
+        [self.logger warn:@"Ignoring bridge call without valid method name"];
+        return;
+    }
+    if ([self methodRequiresCallbackId:methodName] && callbackId == nil) {
+        [self.logger warn:@"Ignoring %@ call with invalid callbackId", methodName];
+        return;
+    }
 
     if ([methodName isEqual:ADJWBInitSdkMethodName]) {
         [self initSdk:parameters];
@@ -117,9 +139,24 @@
         [Adjust adidWithCompletionHandler:^(NSString * _Nullable adid) {
             [self execJsCallbackWithId:callbackId callbackData:adid];
         }];
+    } else if ([methodName isEqual:ADJWBGetAdidWithTimeoutMethodName]) {
+        NSNumber *timeoutMs = [parameters objectForKey:@"timeoutMs"];
+        [Adjust adidWithTimeout:[timeoutMs integerValue] completionHandler:^(NSString * _Nullable adid) {
+            [self execJsCallbackWithId:callbackId callbackData:adid];
+        }];
     } else if ([methodName isEqual:ADJWBGetAttributionMethodName]) {
         [Adjust attributionWithCompletionHandler:^(ADJAttribution * _Nullable attribution) {
             [self execJsCallbackWithId:callbackId callbackData:[attribution dictionary]];
+        }];
+    } else if ([methodName isEqual:ADJWBGetAttributionWithTimeoutMethodName]) {
+        NSNumber *timeoutMs = [parameters objectForKey:@"timeoutMs"];
+        [Adjust attributionWithTimeout:[timeoutMs integerValue] completionHandler:^(ADJAttribution * _Nullable attribution) {
+            [self execJsCallbackWithId:callbackId callbackData:[attribution dictionary]];
+        }];
+    } else if ([methodName isEqual:ADJWBGetThirdPartySharingSettingsWithTimeoutMethodName]) {
+        NSNumber *timeoutMs = [parameters objectForKey:@"timeoutMs"];
+        [Adjust thirdPartySharingSettingsWithTimeout:[timeoutMs integerValue] completionHandler:^(ADJThirdPartySharingResult * _Nullable thirdPartySharingResult) {
+            [self execJsCallbackWithId:callbackId callbackData:[thirdPartySharingResult dictionary]];
         }];
     } else if ([methodName isEqual:ADJWBIsEnabledMethodName]) {
         [Adjust isEnabledWithCompletionHandler:^(BOOL isEnabled) {
@@ -180,10 +217,21 @@
     } else if ([methodName isEqual:ADJWBSetExternalDeviceIdInDelayMethodName]) {
         NSString *externalDeviceId = [parameters objectForKey:@"externalDeviceId"];
         [Adjust setExternalDeviceIdInDelay:externalDeviceId];
+    } else if ([methodName isEqual:ADJWBSetExternalUserIdMethodName]) {
+        NSString *externalUserId = [parameters objectForKey:@"externalUserId"];
+        [Adjust setExternalUserId:externalUserId];
+    } else if ([methodName isEqual:ADJWBGetExternalUserIdMethodName]) {
+        [Adjust externalUserIdWithCompletionHandler:^(NSString * _Nullable externalUserId) {
+            [self execJsCallbackWithId:callbackId callbackData:externalUserId];
+        }];
+    } else if ([methodName isEqual:ADJWBRemoveExternalUserIdMethodName]) {
+        [Adjust removeExternalUserId];
     } else if ([methodName isEqual:ADJWBSetTestOptionsMethodName]) {
         [self setTestOptions:parameters];
     } else if ([methodName isEqual:ADJWBFBPixelEventMethodName]) {
         [self trackFbPixelEvent:parameters];
+    } else {
+        [self.logger warn:@"Ignoring unknown bridge method: %@", methodName];
     }
 }
 
@@ -199,6 +247,8 @@
     NSNumber *isCostDataInAttributionEnabled = [parameters objectForKey:ADJWBNeedsCostConfigKey];
     NSNumber *isAdServicesEnabled = [parameters objectForKey:ADJWBAllowAdServicesInfoReadingConfigKey];
     NSNumber *isIdfaReadingAllowed = [parameters objectForKey:ADJWBIsIdfaReadingAllowedConfigKey];
+    NSNumber *isIdfvReadingAllowed = [parameters objectForKey:ADJWBIsIdfvReadingAllowedConfigKey];
+    NSNumber *isFbIdReadingEnabled = [parameters objectForKey:ADJWBIsFbIdReadingEnabledConfigKey];
     NSNumber *isSkanAttributionHandlingEnabled = [parameters objectForKey:ADJWBIsSkanAttributionHandlingEnabledConfigKey];
     NSNumber *isDeferredDeeplinkOpeningEnabled = [parameters objectForKey:ADJWBIsDeferredDeeplinkOpeningEnabledConfigKey];
     NSNumber *isCoppaComplianceEnabled = [parameters objectForKey:ADJWBIsCoppaComplianceEnabledConfigKey];
@@ -214,12 +264,15 @@
 
     //Adjust's callbacks
     NSString *attributionCallback = [parameters objectForKey:ADJWBAttributionCallbackConfigKey];
+    NSString *thirdPartySharingSettingsChangedCallback =
+        [parameters objectForKey:ADJWBThirdPartySharingSettingsChangedCallbackConfigKey];
     NSString *eventSuccessCallback = [parameters objectForKey:ADJWBEventSuccessCallbackConfigKey];
     NSString *eventFailureCallback = [parameters objectForKey:ADJWBEventFailureCallbackConfigKey];
     NSString *sessionSuccessCallback = [parameters objectForKey:ADJWBSessionSuccessCallbackConfigKey];
     NSString *sessionFailureCallback = [parameters objectForKey:ADJWBSessionFailureCallbackConfigKey];
     NSString *skanUpdatedCallback = [parameters objectForKey:ADJWBSkanUpdatedCallbackConfigKey];
     NSString *deferredDeeplinkCallback = [parameters objectForKey:ADJWBDeferredDeeplinkCallbackConfigKey];
+    NSString *remoteTriggerCallback = [parameters objectForKey:ADJWBRemoteTriggerCallbackConfigKey];
 
     //Fb parameters
     NSString *fbPixelDefaultEventToken = [parameters objectForKey:ADJWBFbPixelDefaultEventTokenConfigKey];
@@ -287,6 +340,18 @@
         }
     }
 
+    if ([AdjustBridgeUtil isFieldValid:isIdfvReadingAllowed]) {
+        if ([isIdfvReadingAllowed boolValue] == NO) {
+            [adjustConfig disableIdfvReading];
+        }
+    }
+
+    if ([AdjustBridgeUtil isFieldValid:isFbIdReadingEnabled]) {
+        if ([isFbIdReadingEnabled boolValue] == NO) {
+            [adjustConfig disableFbIdReading];
+        }
+    }
+
     if ([AdjustBridgeUtil isFieldValid:attConsentWaitingSeconds]) {
         [adjustConfig setAttConsentWaitingInterval:[attConsentWaitingSeconds doubleValue]];
     }
@@ -349,36 +414,45 @@
     }
 
     if ([AdjustBridgeUtil isFieldValid:attributionCallback]) {
-        self.attributionCallbackName = attributionCallback;
+        self.attributionCallbackName = [self validatedCallbackId:attributionCallback];
+    }
+    if ([AdjustBridgeUtil isFieldValid:thirdPartySharingSettingsChangedCallback]) {
+        self.thirdPartySharingSettingsChangedCallbackName =
+            [self validatedCallbackId:thirdPartySharingSettingsChangedCallback];
     }
     if ([AdjustBridgeUtil isFieldValid:eventSuccessCallback]) {
-        self.eventSuccessCallbackName = eventSuccessCallback;
+        self.eventSuccessCallbackName = [self validatedCallbackId:eventSuccessCallback];
     }
     if ([AdjustBridgeUtil isFieldValid:eventFailureCallback]) {
-        self.eventFailureCallbackName = eventFailureCallback;
+        self.eventFailureCallbackName = [self validatedCallbackId:eventFailureCallback];
     }
     if ([AdjustBridgeUtil isFieldValid:sessionSuccessCallback]) {
-        self.sessionSuccessCallbackName = sessionSuccessCallback;
+        self.sessionSuccessCallbackName = [self validatedCallbackId:sessionSuccessCallback];
     }
     if ([AdjustBridgeUtil isFieldValid:sessionFailureCallback]) {
-        self.sessionFailureCallbackName = sessionFailureCallback;
+        self.sessionFailureCallbackName = [self validatedCallbackId:sessionFailureCallback];
     }
     if ([AdjustBridgeUtil isFieldValid:deferredDeeplinkCallback]) {
-        self.deferredDeeplinkCallbackName = deferredDeeplinkCallback;
+        self.deferredDeeplinkCallbackName = [self validatedCallbackId:deferredDeeplinkCallback];
     }
     if ([AdjustBridgeUtil isFieldValid:skanUpdatedCallback]) {
-        self.skanUpdatedCallbackName = skanUpdatedCallback;
+        self.skanUpdatedCallbackName = [self validatedCallbackId:skanUpdatedCallback];
+    }
+    if ([AdjustBridgeUtil isFieldValid:remoteTriggerCallback]) {
+        self.remoteTriggerCallbackName = [self validatedCallbackId:remoteTriggerCallback];
     }
 
     // set self as delegate if any callback is configured
     // change to swizzle the methods in the future
     if (self.attributionCallbackName != nil
+        || self.thirdPartySharingSettingsChangedCallbackName != nil
         || self.eventSuccessCallbackName != nil
         || self.eventFailureCallbackName != nil
         || self.sessionSuccessCallbackName != nil
         || self.sessionFailureCallbackName != nil
         || self.deferredDeeplinkCallbackName != nil
-        || self.skanUpdatedCallbackName != nil) {
+        || self.skanUpdatedCallbackName != nil
+        || self.remoteTriggerCallbackName != nil) {
         [adjustConfig setDelegate:self];
     }
 
@@ -478,17 +552,64 @@
 
 #pragma mark - Native to Javascript Callback Handling
 
+- (BOOL)methodRequiresCallbackId:(NSString *)methodName {
+    return [methodName isEqual:ADJWBGetSdkVersionMethodName]
+        || [methodName isEqual:ADJWBGetIdfaMethodName]
+        || [methodName isEqual:ADJWBGetIdfvMethodName]
+        || [methodName isEqual:ADJWBGetAdidMethodName]
+        || [methodName isEqual:ADJWBGetAdidWithTimeoutMethodName]
+        || [methodName isEqual:ADJWBGetAttributionMethodName]
+        || [methodName isEqual:ADJWBGetAttributionWithTimeoutMethodName]
+        || [methodName isEqual:ADJWBGetThirdPartySharingSettingsWithTimeoutMethodName]
+        || [methodName isEqual:ADJWBIsEnabledMethodName]
+        || [methodName isEqual:ADJWBRequestAppTrackingMethodName]
+        || [methodName isEqual:ADJWBAppTrackingAuthorizationStatus];
+}
+
+- (nullable NSString *)validatedCallbackId:(id)callbackId {
+    if (![callbackId isKindOfClass:[NSString class]]) {
+        return nil;
+    }
+
+    NSString *callbackIdString = (NSString *)callbackId;
+    if (callbackIdString.length == 0 || callbackIdString.length > kADJWBMaxCallbackIdLength) {
+        return nil;
+    }
+
+    static NSRegularExpression *callbackIdRegex = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        callbackIdRegex = [NSRegularExpression regularExpressionWithPattern:@"^adjust_[A-Za-z0-9_]+$"
+                                                                    options:0
+                                                                      error:nil];
+    });
+    if (callbackIdRegex == nil) {
+        return nil;
+    }
+
+    NSRange fullRange = NSMakeRange(0, callbackIdString.length);
+    NSUInteger matches = [callbackIdRegex numberOfMatchesInString:callbackIdString options:0 range:fullRange];
+    return matches == 1 ? callbackIdString : nil;
+}
+
 - (void)execJsCallbackWithId:(NSString *)callbackId callbackData:(id)data {
-    NSString *callbackParamString;
-    if ([data isKindOfClass:[NSMutableDictionary class]] || [data isKindOfClass:[NSDictionary class]]) {
-        callbackParamString = [AdjustBridgeUtil serializeData:data];
+    NSString *validatedCallbackId = [self validatedCallbackId:callbackId];
+    if (validatedCallbackId == nil || self.wkWebView == nil) {
+        return;
     }
 
-    if ([data isKindOfClass:[NSString class]]){
-        callbackParamString = data;
+    NSDictionary *callbackPayload = @{
+        @"callbackId": validatedCallbackId,
+        @"data": data == nil ? [NSNull null] : data
+    };
+    NSString *serializedPayload = [AdjustBridgeUtil serializeObjectToJsonString:callbackPayload];
+    if (serializedPayload == nil) {
+        return;
     }
 
-    NSString *jsExecCommand = [NSString stringWithFormat:@"%@('%@')", callbackId, callbackParamString];
+    NSString *jsExecCommand =
+        [NSString stringWithFormat:@"if (window.Adjust && typeof Adjust._nativeCallback === 'function') { "
+         "Adjust._nativeCallback(%@); }", serializedPayload];
 
     [AdjustBridgeUtil launchInMainThread:^{
         [self.wkWebView evaluateJavaScript:jsExecCommand completionHandler:nil];
@@ -503,6 +624,15 @@
     }
     [self execJsCallbackWithId:self.attributionCallbackName
                   callbackData:[attribution dictionary]];
+}
+
+- (void)adjustThirdPartySharingSettingsChanged:(ADJThirdPartySharingResult *)thirdPartySharingResult {
+    if (self.thirdPartySharingSettingsChangedCallbackName == nil) {
+        return;
+    }
+
+    [self execJsCallbackWithId:self.thirdPartySharingSettingsChangedCallbackName
+                  callbackData:[thirdPartySharingResult dictionary]];
 }
 
 - (void)adjustEventTrackingSucceeded:(ADJEventSuccess *)eventSuccessResponseData {
@@ -630,6 +760,20 @@
 
     [self execJsCallbackWithId:self.skanUpdatedCallbackName
                   callbackData:skanUpdatedDictionary];
+}
+
+- (void)adjustRemoteTriggerReceived:(ADJRemoteTrigger *)remoteTrigger {
+    if (self.remoteTriggerCallbackName == nil) {
+        return;
+    }
+
+    NSDictionary *remoteTriggerDictionary = @{
+        @"label": remoteTrigger.label == nil ? [NSNull null] : remoteTrigger.label,
+        @"payload": remoteTrigger.payload == nil ? [NSNull null] : remoteTrigger.payload
+    };
+
+    [self execJsCallbackWithId:self.remoteTriggerCallbackName
+                  callbackData:remoteTriggerDictionary];
 }
 
 #pragma mark - FB Pixel event handling

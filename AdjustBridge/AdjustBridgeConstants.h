@@ -41,12 +41,19 @@ FOUNDATION_EXPORT NSString * const ADJWBAddGlobalPartnerParameterMethodName;
 FOUNDATION_EXPORT NSString * const ADJWBRemoveGlobalPartnerParameterMethodName;
 FOUNDATION_EXPORT NSString * const ADJWBRemoveGlobalPartnerParametersMethodName;
 
+FOUNDATION_EXPORT NSString * const ADJWBSetExternalUserIdMethodName;
+FOUNDATION_EXPORT NSString * const ADJWBGetExternalUserIdMethodName;
+FOUNDATION_EXPORT NSString * const ADJWBRemoveExternalUserIdMethodName;
+
 FOUNDATION_EXPORT NSString * const ADJWBGetSdkVersionMethodName;
 FOUNDATION_EXPORT NSString * const ADJWBGetIdfaMethodName;
 FOUNDATION_EXPORT NSString * const ADJWBGetIdfvMethodName;
 FOUNDATION_EXPORT NSString * const ADJWBIsEnabledMethodName;
 FOUNDATION_EXPORT NSString * const ADJWBGetAdidMethodName;
 FOUNDATION_EXPORT NSString * const ADJWBGetAttributionMethodName;
+FOUNDATION_EXPORT NSString * const ADJWBGetAdidWithTimeoutMethodName;
+FOUNDATION_EXPORT NSString * const ADJWBGetAttributionWithTimeoutMethodName;
+FOUNDATION_EXPORT NSString * const ADJWBGetThirdPartySharingSettingsWithTimeoutMethodName;
 FOUNDATION_EXPORT NSString * const ADJWBAppTrackingAuthorizationStatus;
 
 FOUNDATION_EXPORT NSString * const ADJWBAppTokenConfigKey;
@@ -60,6 +67,8 @@ FOUNDATION_EXPORT NSString * const ADJWBSendInBackgroundConfigKey;
 FOUNDATION_EXPORT NSString * const ADJWBNeedsCostConfigKey;
 FOUNDATION_EXPORT NSString * const ADJWBAllowAdServicesInfoReadingConfigKey;
 FOUNDATION_EXPORT NSString * const ADJWBIsIdfaReadingAllowedConfigKey;
+FOUNDATION_EXPORT NSString * const ADJWBIsIdfvReadingAllowedConfigKey;
+FOUNDATION_EXPORT NSString * const ADJWBIsFbIdReadingEnabledConfigKey;
 FOUNDATION_EXPORT NSString * const ADJWBIsSkanAttributionHandlingEnabledConfigKey;
 FOUNDATION_EXPORT NSString * const ADJWBIsDeferredDeeplinkOpeningEnabledConfigKey;
 FOUNDATION_EXPORT NSString * const ADJWBIsCoppaComplianceEnabledConfigKey;
@@ -79,12 +88,14 @@ FOUNDATION_EXPORT NSString * const ADJWBStoreNameConfigKey;
 FOUNDATION_EXPORT NSString * const ADJWBStoreAppIdConfigKey;
 
 FOUNDATION_EXPORT NSString * const ADJWBAttributionCallbackConfigKey;
+FOUNDATION_EXPORT NSString * const ADJWBThirdPartySharingSettingsChangedCallbackConfigKey;
 FOUNDATION_EXPORT NSString * const ADJWBEventSuccessCallbackConfigKey;
 FOUNDATION_EXPORT NSString * const ADJWBEventFailureCallbackConfigKey;
 FOUNDATION_EXPORT NSString * const ADJWBSessionSuccessCallbackConfigKey;
 FOUNDATION_EXPORT NSString * const ADJWBSessionFailureCallbackConfigKey;
 FOUNDATION_EXPORT NSString * const ADJWBSkanUpdatedCallbackConfigKey;
 FOUNDATION_EXPORT NSString * const ADJWBDeferredDeeplinkCallbackConfigKey;
+FOUNDATION_EXPORT NSString * const ADJWBRemoteTriggerCallbackConfigKey;
 
 FOUNDATION_EXPORT NSString * const ADJWBEventTokenEventKey;
 FOUNDATION_EXPORT NSString * const ADJWBRevenueEventKey;
