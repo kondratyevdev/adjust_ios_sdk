@@ -101,8 +101,6 @@ typedef void (^isInactiveInjected)(BOOL);
 
 + (NSString *)sdkVersion;
 
-+ (Class)adSupportManager;
-
 + (Class)appTrackingManager;
 
 + (BOOL)trackingEnabled;

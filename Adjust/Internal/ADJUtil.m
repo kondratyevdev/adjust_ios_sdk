@@ -990,12 +990,6 @@ static NSString * const kDateFormat                 = @"yyyy-MM-dd'T'HH:mm:ss.SS
     return kClientSdk;
 }
 
-+ (Class)adSupportManager {
-    NSString *className = [ADJAdditions adjJoin:@"A", @"S", @"identifier", @"manager", nil];
-    Class class = NSClassFromString(className);
-    return class;
-}
-
 + (Class)appTrackingManager {
     return nil;
 }
